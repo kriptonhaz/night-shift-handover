@@ -18,6 +18,7 @@ const STATES = {
 const REASONS = {
   guest_safety: "A guest's safety or wellbeing may be at risk.",
   active_property_damage: "Property damage may be ongoing.",
+  safety_or_security_fault: "A safety or security system may not be working.",
   guest_departure_at_risk: "A guest may not be able to leave on time.",
   legal_deadline: "A legal or compliance deadline applies.",
   occupancy_or_billing_mismatch: "The room status or the bill may be wrong.",

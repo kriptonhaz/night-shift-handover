@@ -9,7 +9,8 @@
     "dev": "tsx watch --env-file-if-exists=.env src/dev.ts",
     "test": "vitest run --dir test",
     "typecheck": "tsc --noEmit",
-    "eval": "tsx --env-file-if-exists=.env scripts/eval.ts"
+    "eval": "tsx --env-file-if-exists=.env scripts/eval.ts",
+    "eval:unseen": "tsx --env-file-if-exists=.env scripts/eval-unseen.ts"
   },
   "dependencies": {
     "@google/genai": "^3.12.0",

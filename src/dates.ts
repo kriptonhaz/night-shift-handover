@@ -1,5 +1,38 @@
 const DAY = 86_400_000;
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+// Month and weekday names come from the runtime's own locale data rather than a hand-made list.
+const LOCALES = ["en", "id", "ms", "es", "pt", "fr", "de", "it", "nl", "tr", "pl", "fil"];
+const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** Every prefix of three or more letters that means one month only, so "Aug", "Agu" and "ago" all work. */
+const MONTHS = new Map<string, number>();
+const WEEKDAYS = new Set<string>();
+{
+  const unclear = new Set<string>();
+  for (const locale of LOCALES) {
+    // Formatting with a day gives the form used in dates, which differs in some languages.
+    const monthName = new Intl.DateTimeFormat(locale, { day: "numeric", month: "long", timeZone: "UTC" });
+    const dayName = new Intl.DateTimeFormat(locale, { weekday: "long", timeZone: "UTC" });
+    for (let m = 1; m <= 12; m++) {
+      const name = fold(monthName.formatToParts(Date.UTC(2026, m - 1, 5)).find((p) => p.type === "month")!.value);
+      for (let n = 3; n <= name.length; n++) {
+        const key = name.slice(0, n);
+        if (MONTHS.has(key) && MONTHS.get(key) !== m) unclear.add(key);
+        MONTHS.set(key, m);
+      }
+    }
+    for (let d = 1; d <= 7; d++) {
+      const name = fold(dayName.format(Date.UTC(2026, 0, d)));
+      for (let n = 2; n <= name.length; n++) WEEKDAYS.add(name.slice(0, n));
+    }
+  }
+  for (const key of unclear) MONTHS.delete(key);
+}
+
+const NIGHT = /^(night|overnight|shift|malam|syif|sif|noche|turno|noite|nuit|nacht|notte|gabi|gece)$/;
+const MORNING = /^(morning|pagi|manana|madrugada|manha|matin|morgen|mattina|umaga|sabah)$/;
+const words = (s: string) => fold(s).match(/\p{L}+/gu) ?? [];
+export const mentionsShift = (s: string) => words(s).some((w) => NIGHT.test(w) || MORNING.test(w)) || /[夜晚朝早]|当直|야간/.test(s);
 
 export const addDays = (date: string, days: number) =>
   new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY).toISOString().slice(0, 10);
@@ -45,30 +78,53 @@ function build(year: number | null, month: number, day: number, near: string): s
   return options.sort((a, b) => gap(a) - gap(b))[0] ?? null;
 }
 
-/** Reads the shift's morning from a heading such as "Night of Wed 27 May → morning Thu 28 May". */
-export function headingMorning(heading: string, near: string): string | null {
-  const month = `(${MONTHS.join("|")})[a-z]*\\.?`;
+function datesIn(line: string, near: string): { dates: string[]; range: boolean } {
+  const text = fold(line);
   const found: { at: number; date: string }[] = [];
+  let range = false;
   const scan = (re: RegExp, read: (m: RegExpMatchArray) => string | null) => {
-    for (const m of heading.matchAll(re)) {
+    for (const m of text.matchAll(re)) {
       const date = read(m);
       if (date) found.push({ at: m.index! + m[0].length, date });
     }
   };
-  const mon = (s: string) => MONTHS.indexOf(s.slice(0, 3).toLowerCase()) + 1;
+  const mon = (s: string) => MONTHS.get(s) ?? 0;
   const yr = (s?: string) => (s ? Number(s) : null);
 
   scan(/(\d{4})-(\d{2})-(\d{2})/g, (m) => build(+m[1]!, +m[2]!, +m[3]!, near));
-  scan(/(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]/g, (m) => build(yr(m[1]), +m[2]!, +m[3]!, near));
-  scan(new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)?\\s+${month}(?:,?\\s+(\\d{4}))?\\b`, "gi"), (m) =>
-    build(yr(m[3]), mon(m[2]!), +m[1]!, near));
-  scan(new RegExp(`\\b${month}\\s+(\\d{1,2})(?:st|nd|rd|th)?(?!\\d)(?:,?\\s+(\\d{4}))?`, "gi"), (m) =>
-    build(yr(m[3]), mon(m[1]!), +m[2]!, near));
+  scan(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*[日号號]/g, (m) => build(yr(m[1]), +m[2]!, +m[3]!, near));
+  // "27 May", "27th of May 2026", "9 de octubre de 2026", and the range "27-28 May".
+  scan(/(?<!\d)(?:(\d{1,2})\s*[-–—/]\s*)?(\d{1,2})(?:st|nd|rd|th|\.|º)?\s+(?:de\s+|of\s+)?(\p{L}{3,})\.?(?:,?\s+(?:de\s+|del\s+)?(\d{4}))?(?!\d)/gu, (m) => {
+    const date = mon(m[3]!) ? build(yr(m[4]), mon(m[3]!), +m[2]!, near) : null;
+    if (date && m[1]) range = true;
+    return date;
+  });
+  // "May 27" only when nothing else matched: "mar 4 ago" is a Tuesday in Spanish, not 4 March.
+  if (!found.length) {
+    scan(/(?<!\p{L})(\p{L}{3,})\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?!\d)(?:,?\s+(\d{4}))?/gu, (m) =>
+      mon(m[1]!) ? build(yr(m[3]), mon(m[1]!), +m[2]!, near) : null);
+  }
+  return { dates: [...new Set(found.sort((a, b) => a.at - b.at).map((f) => f.date))], range };
+}
 
-  const dates = [...new Set(found.sort((a, b) => a.at - b.at).map((f) => f.date))];
+/** Reads the shift's morning from a heading such as "Night of Wed 27 May → morning Thu 28 May". */
+export function headingMorning(heading: string, near: string): string | null {
+  const { dates, range } = datesIn(heading, near);
   const last = dates.at(-1);
   if (!last) return null;
-  const isRange = dates.length > 1 || new RegExp(`\\d\\s*[-–—/]\\s*\\d{1,2}(?:st|nd|rd|th)?\\s+${month}`, "i").test(heading);
-  if (isRange || /\bmorning\b/i.test(heading)) return last;
+  if (range || dates.length > 1 || words(heading).some((w) => MORNING.test(w))) return last;
   return addDays(last, 1); // Only the night's own date is given; the shift ends the next morning.
+}
+
+/**
+ * True for a line without heading marks that does nothing but name a shift. A sentence that happens
+ * to hold a date must not match, because a heading's text is not kept as evidence.
+ */
+export function isShiftLine(line: string, near: string): boolean {
+  const { dates } = datesIn(line, near);
+  if (!dates.length || !(mentionsShift(line) || dates.length > 1)) return false;
+  const naming = (w: string) => NIGHT.test(w) || MORNING.test(w) || MONTHS.has(w) || WEEKDAYS.has(w);
+  const all = words(line);
+  // Besides naming words, only short connectors ("to", "del") may appear, and not at the start.
+  return (!all.length || naming(all[0]!)) && all.every((w) => naming(w) || w.length <= 3);
 }

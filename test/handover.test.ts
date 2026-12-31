@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import { memoryStore, type Store } from "../src/extract.js";
-import { headingMorning, morningFor } from "../src/dates.js";
+import { headingMorning, isShiftLine, morningFor } from "../src/dates.js";
 import { GenerationError } from "../src/errors.js";
 import { ingest } from "../src/ingest.js";
 import { firstSuccess, type ModelClient } from "../src/model.js";
@@ -45,6 +45,10 @@ describe("dates and ingestion", () => {
     ["## Morning of May 28, 2026", "2026-05-28"],
     ["## 5月27日 → 5月28日", "2026-05-28"],
     ["## Night of 31 Dec", "2026-01-01"],
+    ["## Malam Rabu 27 Mei → pagi Kamis 28 Mei", "2026-05-28"],
+    ["## Noche del 27 de mayo al 28 de mayo de 2026", "2026-05-28"],
+    ["## Noche del mar 27 may", "2026-05-28"],
+    ["## Nuit du 27 mai", "2026-05-28"],
   ])("reads %s", (heading, want) => {
     expect(headingMorning(heading, want.startsWith("2026-01") ? "2026-01-02" : "2026-05-30")).toBe(want);
   });
@@ -57,6 +61,21 @@ describe("dates and ingestion", () => {
       expect(prose).toContain(s.text);
       expect(s.morning).toBe("2026-05-28");
     }
+  });
+
+  it("treats a plain line as a heading only when it just names a shift", () => {
+    const near = "2026-05-30";
+    expect(isShiftLine("Night shift 27 May 2026 to 28 May 2026", near)).toBe(true);
+    expect(isShiftLine("Noche del 9 de octubre al 10 de octubre", near)).toBe(true);
+    expect(isShiftLine("Guest in 7 leaves on the morning of 5 Aug", near)).toBe(false);
+    expect(isShiftLine("AC off 5 Aug night", near)).toBe(false);
+    expect(isShiftLine("Kamar 9 bayar pagi 5 Agustus", near)).toBe(false);
+  });
+
+  it("splits lines that start with a time", () => {
+    const proseText = "Night shift 28 May to 29 May\n2340 lift ok\n0210 noise\n5am alarm";
+    expect(ingest({ ...base, proseText }).sources.map((s) => [s.text, s.morning]))
+      .toEqual([["2340 lift ok", "2026-05-29"], ["0210 noise", "2026-05-29"], ["5am alarm", "2026-05-29"]]);
   });
 
   it("keeps a line that introduces a list with its first bullet", () => {
@@ -163,6 +182,12 @@ describe("reconciliation", () => {
     expect(out.items.map((i) => i.priority)).toEqual(["act", "act"]);
   });
 
+  it("does not read the time at the start of an entry as a room", async () => {
+    const proseText = "Night shift 28 May to 29 May\n0145 lift stuck\n\nNight shift 29 May to 30 May\n2340 lift running again";
+    const out = await run(fake([thread([["log_L2", "open", "lift stuck"], ["log_L5", "resolved", "lift running again"]])]), { ...base, proseText });
+    expect(out.items.map((i) => i.state)).toEqual(["newly_resolved"]);
+  });
+
   it("does not let the model close an entry whose status is open", async () => {
     const out = await run(fake([thread([["a", "resolved", "Safe jammed"]])]), { ...base, events: [event("a", "2026-05-30T01:00:00+08:00", "Safe jammed")] });
     expect(out.items[0]!.priority).toBe("pending");
@@ -204,6 +229,11 @@ describe("grounding", () => {
   it("shows an entry the model skipped", async () => {
     const out = await run(fake([]), { ...base, events: one });
     expect(out.items.find((i) => i.refs.includes("a"))!.text).toBe(one[0]!.description);
+  });
+
+  it("does not claim that a prose entry names no room", async () => {
+    const out = await run(fake([thread([["log_L3", "open", "sesak napas"]])]), { ...base, proseText: "## Malam 29 Mei\n\n- Tamu kamar 3 sesak napas." });
+    expect(out.items[0]!.flags.join()).not.toContain("No room");
   });
 
   it("never sends embedded instructions to the model, and reports them", async () => {

@@ -1,6 +1,6 @@
 # Decisions
 
-Started 2026-12-31 13:36 (UTC+7). Stopped: 2026-12-31 14:41.
+Started 2026-12-31 13:36 (UTC+7). Stopped: 2026-12-31 14:48.
 
 ## Built
 
@@ -40,7 +40,7 @@ An entry whose own status is open always counts as open, whatever the model says
 The free Gemini tier was overloaded or out of quota during most of the build, so three models are tried. The next one starts when the previous one fails or takes over 25 s, and the first valid answer is used.
 
 - `gemini-helium` and `gemini-4-hydrogen` passed every check `npm run eval` had at the time when they answered with the default settings, usually in 35 to 60 s. They were overloaded or out of quota later, so the final prompt has only been evaluated on the backup model.
-- `gemini-3.5-flash-lite` takes 13 to 20 s including the second look, but judges less carefully. In its last two runs it passed 31 of 32 checks. The failure both times was the parcel held for room 117, listed as FYI instead of pending.
+- `gemini-3.5-flash-lite` takes 13 to 20 s including the second look, but judges less carefully. In its last runs on the sample it passed 31 of 32 checks. The failure each time was the parcel held for room 117, listed as FYI instead of pending.
 - On the deployed site a first request took about 50 s, because the two better models are tried first. A repeat took under 1 s.
 - Identical requests reuse the first answer, so they stay consistent. Answers are kept for a week, or for an hour if they came from the backup model, so that a better one can replace them. The cache is regional and may drop entries early. An answer that is not cached may differ in wording and grouping.
 - Cached answers contain guest details. Real use needs an agreed retention period.
@@ -48,10 +48,10 @@ The free Gemini tier was overloaded or out of quota during most of the build, so
 
 ## Limits on unseen input
 
-- Only the supplied sample has been run through the real model. Other formats and languages are covered by unit tests of the parsing, not end to end.
-- Shift headings are read in English month names, ISO dates and Chinese dates. Other headings leave excerpts undated, with a warning.
+- `npm run eval:unseen` runs three invented feeds: Indonesian; Malay and English in timed lines without headings; Spanish and Japanese with a negative timezone. The first run failed 11 of 21 checks. Unread month names let a later night's entry in, and a fire panel fault was not urgent. After general fixes it passed all 21 twice, on the backup model. The fixes were made against these feeds, so this shows the failures are gone, not how often new formats work.
+- Shift headings are read with month names in twelve languages, ISO dates and Chinese or Japanese dates. Numeric dates such as 05/08 are not read, because day and month can be confused. Excerpts under an unread heading stay undated, with a warning, and may come from a later night.
 - The instruction filter is a set of English patterns. For other languages it relies on the model noticing.
-- "Tomorrow" is recognised in English, Chinese and Malay/Indonesian.
+- "Tomorrow" is recognised in about ten languages. "Today" is not checked.
 - Timezones must be offsets, not names such as Asia/Singapore.
 - The Gemini free tier may use inputs to improve Google's products. That is acceptable for this public sample and not for real guest data, which needs a paid tier.
 

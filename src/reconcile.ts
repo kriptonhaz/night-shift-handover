@@ -1,4 +1,5 @@
 import { addDays, localTime } from "./dates.js";
+import { TIMED } from "./ingest.js";
 import type { Log } from "./log.js";
 import type { Item, ModelOutput, Priority, Source, State } from "./schema.js";
 
@@ -10,11 +11,14 @@ const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 const contains = (s: Source, quote: string) => squash(quote).length > 0 && squash(s.text).includes(squash(quote));
 const numbers = (s: string) => (s.replace(/(\d),(?=\d{3})/g, "$1").match(/\d+/g) ?? []).map((n) => n.replace(/^0+(?=\d)/, ""));
 
-/** Rooms and guests an entry names. Money amounts are not rooms. */
-function anchors(s: Source): Set<string> {
-  const text = s.text.replace(/(?:SGD|USD|\$)\s*\d[\d,.]*/gi, "");
+/** Rooms and guests an entry names. Money amounts and the time an entry starts with are not rooms. */
+function anchors(s: Source, rooms: string[]): Set<string> {
+  const text = s.text.replace(TIMED, "").replace(/(?:\b[A-Z]{3}|\bRp\.?|\bRM|[$€£¥₫฿])\s*\d[\d,.]*|\d[\d,.]*\s*[A-Z]{3}\b/g, "");
   const found = new Set(text.match(/(?<!\d)\d{3,4}(?!\d)/g) ?? []);
   if (s.room) found.add(s.room);
+  // Short room numbers and names are recognised when another entry uses them as its room.
+  const tokens = new Set(text.match(/[\p{L}\p{N}]+/gu) ?? []);
+  for (const r of rooms) if (tokens.has(r)) found.add(r);
   if (s.guest) found.add(s.guest.toLowerCase());
   return found;
 }
@@ -28,7 +32,7 @@ const MOVES_MONEY = /^(charge|refund|credit|waive|approve|reverse)\b|\b(process|
 
 const isOpenStatus = (s: Source) => s.status !== null && s.status.toLowerCase() !== "resolved";
 
-const TOMORROW = /\btomorrow\b|\btmrw?\b|明天|明早|明日|\b(?:esok|besok)\b/i;
+const TOMORROW = /(?<!\p{L})(?:tomorrow|tmrw?|esok|besok|demain|domani|amanhã|bukas|(?<!la )mañana)(?!\p{L})|明天|明早|明日|明朝|내일/iu;
 
 /** "Tomorrow" written during a night shift can mean either of two days. Say so; never pick one. */
 function relativeDateFlag(s: Source, timezone: string): string | null {
@@ -75,6 +79,7 @@ export function reconcile(
 ): Reconciled {
   const { morning, timezone, log } = ctx;
   const byId = new Map(sources.map((s) => [s.id, s]));
+  const rooms = [...new Set(sources.flatMap((s) => (s.room ? [s.room] : [])))];
   const guests = [...new Set(sources.flatMap((s) => (s.guest ? [s.guest] : [])))];
   const warnings: string[] = [];
   const omittedRoutine: string[] = [];
@@ -82,16 +87,16 @@ export function reconcile(
   const covered = new Set<string>();
 
   /** Shows the entry in its own words. Used whenever the model's version cannot be trusted. */
-  const verbatimItem = (s: Source, effect: Effect, reason: string): void => {
+  const verbatimItem = (s: Source, effect: Effect, reason: string, urgency: Thread["urgency"] = []): void => {
     covered.add(s.id);
     const { open, state } = deriveState([{ source: s, effect }], morning);
     const place = s.room ? `Room ${s.room}` : "Log entry";
     const relative = open ? relativeDateFlag(s, timezone) : null;
     items.push({
       title: s.type ? `${place}: ${s.type.replaceAll("_", " ")}` : place,
-      text: s.text, priority: open ? "pending" : "fyi", state, refs: [s.id],
+      text: s.text, priority: !open ? "fyi" : urgency.length ? "act" : "pending", state, refs: [s.id],
       action: open ? "Read the original entry and decide the next step." : null,
-      flags: relative ? [reason, relative] : [reason], priorityReasons: [],
+      flags: relative ? [reason, relative] : [reason], priorityReasons: open ? urgency : [],
     });
   };
 
@@ -133,10 +138,10 @@ export function reconcile(
       if (e.effect !== "resolved") continue;
       const earlier = entries.slice(0, entries.indexOf(e)).filter((x) => x.effect === "open");
       if (!earlier.length) continue;
-      const mine = anchors(e.source);
-      const theirs = new Set(earlier.flatMap((x) => [...anchors(x.source)]));
+      const mine = anchors(e.source, rooms);
+      const theirs = new Set(earlier.flatMap((x) => [...anchors(x.source, rooms)]));
       if (!mine.size || !theirs.size) {
-        flags.push(`Entry ${e.source.id} appears to close this issue, but one of the entries names no room or guest.`);
+        flags.push(`Entry ${e.source.id} appears to close this issue, but no room or guest confirms the link.`);
       } else if (![...mine].some((a) => theirs.has(a))) {
         entries.splice(entries.indexOf(e), 1);
         log("warn", "closure_rejected", { sourceId: e.source.id, reason: "different_room_or_guest" });
@@ -180,7 +185,7 @@ export function reconcile(
     const facts = accepted.filter((c) => c.kind === "fact").map((c) => c.text.trim());
     if (thread.containsInstructions) {
       own.forEach((s) => verbatimItem(s, isOpenStatus(s) ? "open" : entries.find((e) => e.source === s)!.effect,
-        "This entry contains instructions aimed at the handover tool. They were not followed."));
+        "This entry may contain instructions aimed at the handover tool. They were not followed.", thread.urgency));
       return;
     }
     own.forEach((s) => covered.add(s.id));
@@ -192,7 +197,8 @@ export function reconcile(
         const f = effect === "open" ? relativeDateFlag(source, timezone) : null;
         if (f && !flags.includes(f)) flags.push(f);
       }
-      if (own.every((s) => !anchors(s).size)) flags.push("No room or guest is recorded.");
+      // Only events have fields that show this. In prose, a room can be named in any way.
+      if (own.every((s) => s.kind === "event" && !anchors(s, rooms).size && !/\d/.test(s.text.replace(/\d+\s*[ap]m/gi, "")))) flags.push("No room or guest is recorded.");
       if (own.some((s) => s.morning === null)) flags.push("Part of the evidence has no readable shift date.");
     }
 

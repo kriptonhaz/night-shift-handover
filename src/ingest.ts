@@ -1,8 +1,11 @@
-import { headingMorning, morningFor } from "./dates.js";
+import { headingMorning, isShiftLine, mentionsShift, morningFor } from "./dates.js";
 import type { HandoverRequest, HotelEvent, Source } from "./schema.js";
 
 const HEADING = /^\s{0,3}#{1,6}\s+/;
-const BULLET = /^\s*(?:[-*•]|\d+[.)])\s+/;
+const BULLET = /^\s*(?:[-*•・]|\d+[.)])\s+/;
+/** A line that starts with a time, such as "0145 lift stuck" or "23:40 - ...", is an entry of its own. */
+export const TIMED = /^\s*(?:(?:[01]?\d|2[0-3])[:.][0-5]\d|(?:[01]\d|2[0-3])[0-5]\d|(?:1[0-2]|0?[1-9])\s?[ap]m)\b/i;
+const startsEntry = (line: string) => BULLET.test(line) || TIMED.test(line);
 
 /** Splits the log into verbatim excerpts, each assigned to the shift its heading names. */
 export function splitProse(prose: string, near: string): Source[] {
@@ -12,7 +15,7 @@ export function splitProse(prose: string, near: string): Source[] {
   let start = 0;
 
   // A line such as "To pass on:" introduces the list below it, so it stays with the first bullet.
-  const isLeadIn = () => /^[^\n]{1,80}[:：]$/.test(buffer.join("\n").trim()) && !BULLET.test(buffer[0]!);
+  const isLeadIn = () => /^[^\n]{1,80}[:：]$/.test(buffer.join("\n").trim()) && !startsEntry(buffer[0]!);
 
   const flush = () => {
     const text = buffer.join("\n").trim();
@@ -26,15 +29,13 @@ export function splitProse(prose: string, near: string): Source[] {
   };
 
   prose.split(/\r?\n/).forEach((line, i) => {
-    const datedLine = !BULLET.test(line) && line.length < 120 && /\b(night|morning|shift)\b/i.test(line)
-      ? headingMorning(line, near) : null;
-    if (HEADING.test(line) || (datedLine && buffer.length === 0)) {
+    if (HEADING.test(line) || (!startsEntry(line) && isShiftLine(line, near))) {
       flush();
       const next = headingMorning(line, near);
       // An undated subheading ("### Maintenance") stays in the current night, but an undated
       // night heading must not inherit the previous night's date.
       if (next) morning = next;
-      else if (/\b(night|morning|shift)\b/i.test(line) && !/^\s*#\s/.test(line)) morning = null;
+      else if ((mentionsShift(line) || /\d/.test(line)) && !/^\s*#\s/.test(line)) morning = null;
       return;
     }
     if (!line.trim()) {
@@ -42,7 +43,7 @@ export function splitProse(prose: string, near: string): Source[] {
       else flush();
       return;
     }
-    if (BULLET.test(line) && !isLeadIn()) flush();
+    if (startsEntry(line) && !isLeadIn()) flush();
     if (buffer.length === 0) start = i + 1;
     buffer.push(line);
   });

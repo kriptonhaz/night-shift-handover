@@ -72,6 +72,7 @@ export interface Handover {
 export const URGENCY = [
   "guest_safety",
   "active_property_damage",
+  "safety_or_security_fault",
   "guest_departure_at_risk",
   "legal_deadline",
   "occupancy_or_billing_mismatch",
