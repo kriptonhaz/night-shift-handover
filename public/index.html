@@ -10,12 +10,16 @@
   <main>
     <header>
       <h1>Night-shift handover</h1>
-      <p id="hotel"></p>
+      <p id="hotel" class="muted"></p>
     </header>
     <form id="form">
-      <label>Morning <input type="date" id="morning" value="2026-05-30" required></label>
-      <button type="submit" id="submit">Generate handover</button>
-      <details>
+      <div id="days" role="group" aria-label="Generate the handover for a morning in the data"></div>
+      <div class="pick">
+        <label for="morning">Morning</label>
+        <input type="date" id="morning" value="2026-05-30" required>
+        <button type="submit" id="submit">Generate handover</button>
+      </div>
+      <details id="input">
         <summary>Input data</summary>
         <p>Loaded with the supplied sample. Replace it to run another feed.</p>
         <label>Hotel and events (JSON) <textarea id="events" rows="10" spellcheck="false"></textarea></label>
