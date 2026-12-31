@@ -175,6 +175,23 @@ describe("reconciliation", () => {
     expect(out.items.flatMap((i) => i.refs).sort()).toEqual(["log_L3", "log_L4"]);
   });
 
+  it("accepts a room mismatch as urgent only when something contradicts the system", async () => {
+    const urgency: Thread["urgency"] = ["occupancy_or_billing_mismatch"];
+    const events = [
+      event("in", "2026-05-27T01:00:00+08:00", "Checked in for 4 nights.", { type: "check_in", room: "205", status: "resolved" }),
+      event("empty", "2026-05-29T01:00:00+08:00", "Bed not slept in, no luggage.", { room: "205" }),
+      event("ac", "2026-05-29T02:00:00+08:00", "Aircon broken, out of order.", { room: "112" }),
+    ];
+    const out = await run(fake([
+      thread([["in", "info", "Checked in"], ["empty", "open", "no luggage"]], { urgency }),
+      thread([["ac", "open", "Aircon broken"]], { urgency }),
+    ]), { ...base, events, proseText: "## Night of 28 May\n\n- 301 looks empty but the system says in-house." });
+    expect(out.items.find((i) => i.refs.includes("empty"))!.priority).toBe("act");
+    expect(out.items.find((i) => i.refs.includes("ac"))).toMatchObject({ priority: "pending", priorityReasons: [] });
+    const prose = await run(fake([thread([["log_L3", "open", "looks empty"]], { urgency })]), { ...base, proseText: "## Night of 28 May\n\n- 301 looks empty but the system says in-house." });
+    expect(prose.items[0]!.priority).toBe("act");
+  });
+
   it("asks once more about entries the model skipped", async () => {
     const calls: string[][] = [];
     const client: ModelClient = { async extract(sources) {

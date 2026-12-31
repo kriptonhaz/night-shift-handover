@@ -1,6 +1,6 @@
 # Decisions
 
-Started 2026-12-31 13:36 (UTC+7). Stopped: 2026-12-31 14:58.
+Started 2026-12-31 13:36 (UTC+7). Stopped: 2026-12-31 15:02.
 
 ## Built
 
@@ -24,6 +24,10 @@ The model groups entries into issues and says whether each entry opens, resolves
 
 An entry whose own status is open always counts as open, whatever the model says. An entry naming only different rooms or guests cannot close an issue. Entries at or after 07:00 go to the next morning, so daytime entries are kept.
 
+## Priority
+
+The model proposes reasons why an issue is urgent, and code turns any accepted reason into `act`. Code adds a legal deadline to every open compliance entry. It rejects a room or billing mismatch unless the issue holds both a room status and a note that contradicts it. The other reasons are taken from the model, so a borderline case, such as the guest in 301 who felt unwell, can move between `act` and `pending` when another model answers.
+
 ## Grounding
 
 1. The prose log is split by code, so excerpts are verbatim.
@@ -44,7 +48,7 @@ The next step is a suggestion, not a statement from the log, and is labelled so.
 The free Gemini tier was overloaded or out of quota during most of the build, so three models are tried. The next one starts when the previous one fails or takes over 25 s, and the first valid answer is used.
 
 - `gemini-helium` and `gemini-4-hydrogen` passed every check `npm run eval` had at the time when they answered with the default settings, usually in 35 to 60 s. They were overloaded or out of quota later, so the final prompt has only been evaluated on the backup model.
-- `gemini-3.5-flash-lite` usually takes 13 to 30 s including the second look, but judges less carefully. With the final code it passed all 43 checks on the sample in one run. In earlier runs it often listed the parcel held for room 117 as FYI instead of pending, so that may return.
+- `gemini-3.5-flash-lite` usually takes 13 to 30 s including the second look, but judges less carefully. With the final code it passed all 45 checks on the sample in two runs. In earlier runs it often listed the parcel held for room 117 as FYI instead of pending, so that may return.
 - On the deployed site a first request took about 50 s, because the two better models are tried first. A repeat took under 1 s.
 - Identical requests reuse the first answer, so they stay consistent. Answers are kept for a week, or for an hour if they came from the backup model, so that a better one can replace them. The cache is regional and may drop entries early. An answer that is not cached may differ in wording and grouping.
 - Cached answers contain guest details. Real use needs an agreed retention period.
@@ -52,7 +56,7 @@ The free Gemini tier was overloaded or out of quota during most of the build, so
 
 ## Limits on unseen input
 
-- `npm run eval:unseen` runs three invented feeds: Indonesian; Malay and English in timed lines without headings; Spanish and Japanese with a negative timezone. The first run failed 11 of 21 checks. Unread month names let a later night's entry in, and a fire panel fault was not urgent. After general fixes it passed all 21 in four runs, on the backup model. The fixes were made against these feeds, so this shows the failures are gone, not how often new formats work.
+- `npm run eval:unseen` runs three invented feeds: Indonesian; Malay and English in timed lines without headings; Spanish and Japanese with a negative timezone. The first run failed 11 of 21 checks. Unread month names let a later night's entry in, and a fire panel fault was not urgent. After general fixes it passed all 21 in five runs, on the backup model. The fixes were made against these feeds, so this shows the failures are gone, not how often new formats work.
 - Shift headings are read with month names in twelve languages, ISO dates and Chinese or Japanese dates. Numeric dates such as 05/08 are not read, because day and month can be confused. Excerpts under an unread heading stay undated, with a warning, and may come from a later night.
 - The instruction filter is a set of English patterns. For other languages it relies on the model noticing.
 - Stay lengths, departure times and limits from check-in are read from common phrases in a few languages. Other phrasings are left to the model.

@@ -30,8 +30,9 @@ await Promise.all(mornings.map(async (morningDate) => {
   check("leak is closed in the right state", has("evt_0013")?.state === (last ? "resolved_earlier" : "newly_resolved") && has("evt_0008") === has("evt_0013"));
   check("312 charge is open again after the dispute", has("evt_0012")?.state === "still_open" && has("evt_0010") === has("evt_0012"));
   check("208 safe is still open and urgent", withText(/208/).some((i) => i.priority === "act" && i.state === "still_open"));
-  check("205 mismatch links both entries", out.items.some((i) => isOpen(i) && i.refs.includes("evt_0024") && i.refs.some((r) => r.startsWith("log_"))));
-  check("112 is still open", has("evt_0002")?.state === "still_open");
+  check("205 mismatch links both entries", out.items.some((i) => isOpen(i) && i.refs.includes("evt_0024") && i.priority === "act" && i.refs.some((r) => r.startsWith("log_"))));
+  check("112 is still open, not urgent", has("evt_0002")?.state === "still_open" && has("evt_0002")?.priority === "pending");
+  check("312 is not urgent", has("evt_0012")?.priority === "pending");
   check("309 deposit is still open", has("evt_0007")?.state === "still_open");
   check("309 name check is still open", has("evt_0006")?.state === "still_open");
   check("passports are open and urgent", has("evt_0009")?.priority === "act" && has("evt_0003")?.state === "still_open");

@@ -70,6 +70,18 @@ function deriveState(entries: Entry[], morning: string): { open: boolean; state:
   return { open, state: nightOf(steps[closedAt]!) === morning ? "newly_resolved" : "resolved_earlier", conflict };
 }
 
+const NAMES_SYSTEM = /\bsystem\b|\bsistem\b|\bsistema\b|in-house|系统|システム/i;
+
+/**
+ * A mismatch needs two sides: what the system says about a room and a note that contradicts it.
+ * Models also gave this reason to a disputed charge and a room under repair, which made them urgent.
+ */
+function showsRoomMismatch(entries: Entry[]): boolean {
+  const open = entries.filter((e) => e.effect === "open");
+  const checkIn = entries.find((e) => e.source.type === "check_in");
+  return open.some((e) => NAMES_SYSTEM.test(e.source.text)) || (!!checkIn && open.some((e) => e !== checkIn));
+}
+
 export interface Reconciled { items: Item[]; warnings: string[]; omittedRoutine: string[] }
 
 export function reconcile(
@@ -223,6 +235,10 @@ export function reconcile(
     const reasons = new Set(thread.urgency);
     // The log's own category is firmer than the model's reading of it.
     if (entries.some((e) => e.effect === "open" && e.source.type === "compliance")) reasons.add("legal_deadline");
+    if (reasons.has("occupancy_or_billing_mismatch") && !showsRoomMismatch(entries)) {
+      reasons.delete("occupancy_or_billing_mismatch");
+      log("info", "urgency_rejected", { refs: own.map((s) => s.id), reason: "no_room_status_to_contradict" });
+    }
     const priority: Priority = !open ? "fyi" : reasons.size ? "act" : "pending";
     items.push({
       title: thread.title && !unsupported(thread.title) ? thread.title : latest.room ? `Room ${latest.room}` : "Log entry",
