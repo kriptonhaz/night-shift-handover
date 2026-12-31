@@ -40,7 +40,7 @@ An entry whose own status is open always counts as open, whatever the model says
 The free Gemini tier was overloaded or out of quota during most of the build, so three models are tried. The next one starts when the previous one fails or takes over 25 s, and the first valid answer is used.
 
 - `gemini-helium` and `gemini-4-hydrogen` passed every check in `npm run eval` for a morning when they answered with the default settings, usually in 35 to 60 s.
-- `gemini-3.5-flash-lite` answers in about 10 s but groups less carefully. It lists the parcel held for room 117 as FYI instead of pending.
+- `gemini-3.5-flash-lite` answers in about 10 s but groups less carefully. In some runs it listed the parcel held for room 117 as FYI instead of pending.
 - Because different models may answer, wording and grouping can differ between requests that are not cached.
 - If all of them fail, the response is a 503.
 
