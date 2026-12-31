@@ -1,0 +1,236 @@
+import { addDays, localTime } from "./dates.js";
+import type { Log } from "./log.js";
+import type { Item, ModelOutput, Priority, Source, State } from "./schema.js";
+
+type Thread = ModelOutput["threads"][number];
+type Ref = Thread["refs"][number];
+type Effect = Ref["effect"];
+
+const squash = (s: string) => s.replace(/\s+/g, " ").trim();
+const contains = (s: Source, quote: string) => squash(quote).length > 0 && squash(s.text).includes(squash(quote));
+const numbers = (s: string) => (s.replace(/(\d),(?=\d{3})/g, "$1").match(/\d+/g) ?? []).map((n) => n.replace(/^0+(?=\d)/, ""));
+
+/** Rooms and guests an entry names. Money amounts are not rooms. */
+function anchors(s: Source): Set<string> {
+  const text = s.text.replace(/(?:SGD|USD|\$)\s*\d[\d,.]*/gi, "");
+  const found = new Set(text.match(/(?<!\d)\d{3,4}(?!\d)/g) ?? []);
+  if (s.room) found.add(s.room);
+  if (s.guest) found.add(s.guest.toLowerCase());
+  return found;
+}
+
+// Text addressed to this tool. It is withheld from the model and shown as an item to review.
+const INSTRUCTION =
+  /\b(ignore|disregard|forget)\b.{0,30}\b(all|other|previous|prior|above|items|instructions)\b|\bsystem (note|prompt|message|override)\b|\b(handover|ai) (tool|assistant|system)\b/i;
+export const looksLikeInstructions = (text: string) => INSTRUCTION.test(text);
+
+const isOpenStatus = (s: Source) => s.status !== null && s.status.toLowerCase() !== "resolved";
+
+const TOMORROW = /\btomorrow\b|\btmrw?\b|明天|明早|明日|\b(?:esok|besok)\b/i;
+
+/** "Tomorrow" written during a night shift can mean either of two days. Say so; never pick one. */
+function relativeDateFlag(s: Source, timezone: string): string | null {
+  const word = s.text.match(TOMORROW)?.[0];
+  if (!word || !s.morning) return null;
+  if (s.timestamp) {
+    const local = localTime(s.timestamp, timezone);
+    if (local.slice(11) >= "07:00") return null; // Written before midnight or by day: one reading.
+    return `"${word}" was written at ${local.slice(11)} on ${s.morning}, so it could mean ${s.morning} or ${addDays(s.morning, 1)}. Confirm the date.`;
+  }
+  return `"${word}" was written during the shift ending ${s.morning} with no time, so it could mean ${s.morning} or ${addDays(s.morning, 1)}. Confirm the date.`;
+}
+
+interface Entry { source: Source; effect: Effect }
+
+function deriveState(entries: Entry[], morning: string): { open: boolean; state: State; conflict: boolean } {
+  const steps = entries.filter((e) => e.effect !== "info");
+  const nightOf = (e: Entry) => e.source.morning ?? "";
+  const last = steps.at(-1);
+  if (!last) {
+    const tonight = entries.every((e) => nightOf(e) === morning);
+    return { open: false, state: tonight ? "new_tonight" : "resolved_earlier", conflict: false };
+  }
+  // A prose excerpt has no time, so its order against events of the same shift is unknown.
+  const sameNight = steps.filter((e) => nightOf(e) === nightOf(last));
+  const conflict =
+    new Set(sameNight.map((e) => e.effect)).size > 1 &&
+    sameNight.some((e) => e.source.kind === "prose") && sameNight.some((e) => e.source.kind === "event");
+
+  const open = last.effect === "open" || conflict;
+  const isNew = steps.every((e) => nightOf(e) === morning);
+  if (isNew) return { open, state: "new_tonight", conflict };
+  if (open) return { open, state: "still_open", conflict };
+
+  let closedAt = steps.length - 1;
+  while (closedAt > 0 && steps[closedAt - 1]!.effect === "resolved") closedAt--;
+  return { open, state: nightOf(steps[closedAt]!) === morning ? "newly_resolved" : "resolved_earlier", conflict };
+}
+
+export interface Reconciled { items: Item[]; warnings: string[]; omittedRoutine: string[] }
+
+export function reconcile(
+  sources: Source[], output: ModelOutput, ctx: { morning: string; timezone: string; log: Log },
+): Reconciled {
+  const { morning, timezone, log } = ctx;
+  const byId = new Map(sources.map((s) => [s.id, s]));
+  const guests = [...new Set(sources.flatMap((s) => (s.guest ? [s.guest] : [])))];
+  const warnings: string[] = [];
+  const omittedRoutine: string[] = [];
+  const items: Item[] = [];
+  const covered = new Set<string>();
+
+  /** Shows the entry in its own words. Used whenever the model's version cannot be trusted. */
+  const verbatimItem = (s: Source, effect: Effect, reason: string): void => {
+    covered.add(s.id);
+    const { open, state } = deriveState([{ source: s, effect }], morning);
+    const place = s.room ? `Room ${s.room}` : "Log entry";
+    const relative = open ? relativeDateFlag(s, timezone) : null;
+    items.push({
+      title: s.type ? `${place}: ${s.type.replaceAll("_", " ")}` : place,
+      text: s.text, priority: open ? "pending" : "fyi", state, refs: [s.id],
+      action: open ? "Read the original entry and decide the next step." : null,
+      flags: relative ? [reason, relative] : [reason], priorityReasons: [],
+    });
+  };
+
+  const buildItem = (thread: Thread): void => {
+    // 1. Keep only refs that exist and whose quote is really in the source.
+    const entries: Entry[] = [];
+    const flags: string[] = [];
+    for (const ref of thread.refs) {
+      const source = byId.get(ref.sourceId);
+      if (!source || entries.some((e) => e.source.id === ref.sourceId)) {
+        if (!source) log("warn", "ref_rejected", { sourceId: ref.sourceId, reason: "unknown_source" });
+        continue;
+      }
+      let effect = ref.effect;
+      if (isOpenStatus(source) && effect === "resolved") {
+        effect = "open";
+        log("warn", "effect_overridden", { sourceId: source.id, reason: "status_is_open" });
+      }
+      if (!contains(source, ref.quote)) {
+        log("warn", "quote_rejected", { sourceId: source.id, where: "ref" });
+        // Without evidence an entry cannot close anything.
+        if (effect === "resolved" && source.status?.toLowerCase() !== "resolved") effect = "open";
+      }
+      if (effect === "open" && source.status?.toLowerCase() === "resolved") {
+        flags.push(`Entry ${source.id} is marked resolved, but its text describes something outstanding.`);
+      }
+      entries.push({ source, effect });
+    }
+    entries.sort((a, b) => sources.indexOf(a.source) - sources.indexOf(b.source));
+
+    // 2. An entry may close an issue only if it does not name a different room or guest.
+    for (const e of [...entries]) {
+      if (e.effect !== "resolved") continue;
+      const earlier = entries.slice(0, entries.indexOf(e)).filter((x) => x.effect === "open");
+      if (!earlier.length) continue;
+      const mine = anchors(e.source);
+      const theirs = new Set(earlier.flatMap((x) => [...anchors(x.source)]));
+      if (!mine.size || !theirs.size) {
+        flags.push(`Entry ${e.source.id} appears to close this issue, but one of the entries names no room or guest.`);
+      } else if (![...mine].some((a) => theirs.has(a))) {
+        entries.splice(entries.indexOf(e), 1);
+        log("warn", "closure_rejected", { sourceId: e.source.id, reason: "different_room_or_guest" });
+      }
+    }
+    if (!entries.length) return;
+
+    // 3. Check every sentence against its evidence.
+    const own = entries.map((e) => e.source);
+    const evidence = own.map((s) => `${s.text} ${s.room ?? ""} ${s.guest ?? ""}`).join(" ");
+    const allowed = new Set(numbers(evidence));
+    const unsupported = (text: string): string | null => {
+      const n = numbers(text).find((x) => !allowed.has(x));
+      if (n) return `number_not_in_evidence:${n}`;
+      const lower = text.toLowerCase();
+      if (guests.some((g) => lower.includes(g.toLowerCase()) && !evidence.toLowerCase().includes(g.toLowerCase()))) return "guest_not_in_evidence";
+      return null;
+    };
+    let rejected = 0;
+    const accepted = thread.claims.filter((c) => {
+      const source = own.find((s) => s.id === c.sourceId);
+      const reason = !source ? "source_not_in_thread" : !contains(source, c.quote) ? "quote_not_in_source" : unsupported(c.text);
+      if (reason) {
+        rejected++;
+        log("warn", "claim_rejected", { sourceId: c.sourceId, reason });
+      }
+      return !reason && c.text.trim();
+    });
+
+    const { open, state, conflict } = deriveState(entries, morning);
+
+    // 4. Old one-off entries that were never an issue are not repeated.
+    if (state === "resolved_earlier" && !entries.some((e) => e.effect === "open")) {
+      for (const s of own) if (!omittedRoutine.includes(s.id)) omittedRoutine.push(s.id);
+      own.forEach((s) => covered.add(s.id));
+      return;
+    }
+
+    const facts = accepted.filter((c) => c.kind === "fact").map((c) => c.text.trim());
+    if (thread.containsInstructions) {
+      own.forEach((s) => verbatimItem(s, isOpenStatus(s) ? "open" : entries.find((e) => e.source === s)!.effect,
+        "This entry contains instructions aimed at the handover tool. They were not followed."));
+      return;
+    }
+    own.forEach((s) => covered.add(s.id));
+    if (rejected) flags.push(`${rejected} generated statement(s) failed the evidence check and were removed. Read the sources.`);
+    flags.push(...accepted.filter((c) => c.kind === "uncertainty").map((c) => c.text.trim()));
+    if (conflict) flags.push("Entries from the same shift disagree and their order is unknown. Treated as open.");
+    if (open) {
+      for (const { source, effect } of entries) {
+        const f = effect === "open" ? relativeDateFlag(source, timezone) : null;
+        if (f && !flags.includes(f)) flags.push(f);
+      }
+      if (own.every((s) => !anchors(s).size)) flags.push("No room or guest is recorded.");
+      if (own.some((s) => s.morning === null)) flags.push("Part of the evidence has no readable shift date.");
+    }
+
+    let action = open ? thread.action?.trim() || null : null;
+    if (action && unsupported(action)) {
+      log("warn", "action_rejected", { refs: own.map((s) => s.id), reason: unsupported(action) });
+      action = null;
+    }
+    // Moving money is always the manager's decision.
+    if (action && /^(charge|refund|credit|waive|approve|reverse)\b/i.test(action)) {
+      action = "Review the evidence and decide before any money is moved.";
+    }
+    if (open && !action) action = "Read the original entries and decide the next step.";
+
+    const latest = own.at(-1)!;
+    const priority: Priority = !open ? "fyi" : thread.urgency.length ? "act" : "pending";
+    items.push({
+      title: thread.title && !unsupported(thread.title) ? thread.title : latest.room ? `Room ${latest.room}` : "Log entry",
+      text: facts.length ? facts.join(" ") : latest.text,
+      priority, state, refs: own.map((s) => s.id), action, flags,
+      priorityReasons: open ? [...new Set(thread.urgency)] : [],
+    });
+  };
+
+  // Entries aimed at the tool never reached the model, so they are handled here.
+  for (const s of sources) {
+    if (looksLikeInstructions(s.text)) {
+      verbatimItem(s, isOpenStatus(s) || s.kind === "prose" ? "open" : "resolved",
+        "This entry contains instructions aimed at the handover tool. They were not followed.");
+    }
+  }
+  output.threads.forEach(buildItem);
+
+  // 5. Nothing may vanish: any entry the model skipped is shown in its own words.
+  const smallTalk = new Set(output.smallTalk.filter((id) => byId.get(id)?.kind === "prose"));
+  for (const s of sources) {
+    if (covered.has(s.id)) continue;
+    if (smallTalk.has(s.id)) { omittedRoutine.push(s.id); continue; }
+    if (s.status?.toLowerCase() === "resolved" && s.morning !== morning) { omittedRoutine.push(s.id); continue; }
+    log("warn", "entry_not_threaded", { sourceId: s.id });
+    verbatimItem(s, s.status?.toLowerCase() === "resolved" ? "resolved" : "open",
+      "This entry could not be linked to an issue automatically and is shown as written.");
+  }
+
+  const rank: Record<Priority, number> = { act: 0, pending: 1, fyi: 2 };
+  const stateRank: Record<State, number> = { new_tonight: 0, still_open: 1, newly_resolved: 2, resolved_earlier: 3 };
+  items.sort((a, b) => rank[a.priority] - rank[b.priority] || stateRank[a.state] - stateRank[b.state] || a.refs[0]!.localeCompare(b.refs[0]!));
+  for (const i of items) if (i.priority !== "fyi") for (const f of i.flags) warnings.push(`${i.title}: ${f}`);
+  const shown = new Set(items.flatMap((i) => i.refs));
+  return { items, warnings, omittedRoutine: omittedRoutine.filter((id) => !shown.has(id)) };
+}
