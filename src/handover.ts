@@ -7,7 +7,9 @@ import { looksLikeInstructions, reconcile } from "./reconcile.js";
 import type { Handover, HandoverRequest, ModelOutput } from "./schema.js";
 
 const CACHE_LIMIT = 50;
-const cache = new Map<string, { output: ModelOutput; model: string }>();
+type Extraction = { output: ModelOutput; model: string };
+// Kept per client, so one client's answers are never served for another.
+const caches = new WeakMap<ModelClient, Map<string, Extraction>>();
 
 export async function generateHandover(
   req: HandoverRequest, client: ModelClient, requestId: string, log: Log,
@@ -38,6 +40,8 @@ export async function generateHandover(
     log("warn", "no_entries_for_shift");
   }
 
+  const cache = caches.get(client) ?? new Map<string, Extraction>();
+  caches.set(client, cache);
   const safe = sources.filter((s) => !looksLikeInstructions(s.text));
   let extracted = { output: { threads: [], smallTalk: [] } as ModelOutput, model: null as string | null };
   if (safe.length) {

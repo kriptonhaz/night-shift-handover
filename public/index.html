@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Night-shift handover</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Night-shift handover</h1>
+      <p id="hotel"></p>
+    </header>
+    <form id="form">
+      <label>Morning <input type="date" id="morning" value="2026-05-30" required></label>
+      <button type="submit" id="submit">Generate handover</button>
+      <details>
+        <summary>Input data</summary>
+        <p>Loaded with the supplied sample. Replace it to run another feed.</p>
+        <label>Hotel and events (JSON) <textarea id="events" rows="10" spellcheck="false"></textarea></label>
+        <label>Free-text night log <textarea id="prose" rows="10"></textarea></label>
+      </details>
+    </form>
+    <div id="status" role="status" aria-live="polite"></div>
+    <div id="result"></div>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

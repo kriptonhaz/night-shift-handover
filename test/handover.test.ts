@@ -1,0 +1,189 @@
+import { readFileSync } from "node:fs";
+import { beforeAll, describe, expect, it } from "vitest";
+import { createApp } from "../src/app.js";
+import { headingMorning, morningFor } from "../src/dates.js";
+import { GenerationError } from "../src/errors.js";
+import { ingest } from "../src/ingest.js";
+import type { ModelClient } from "../src/model.js";
+import type { Handover, HotelEvent, ModelOutput, Source } from "../src/schema.js";
+
+beforeAll(() => { process.env.LOG_SILENT = "1"; });
+
+const hotel = { id: "h1", name: "Test Hotel", timezone: "+08:00" };
+const sample = JSON.parse(readFileSync("public/data/events.json", "utf8"));
+const prose = readFileSync("public/data/night-logs.md", "utf8");
+const base = { hotel, events: [] as HotelEvent[], proseText: "", morningDate: "2026-05-30" };
+
+const event = (id: string, timestamp: string, description: string, over: Partial<HotelEvent> = {}): HotelEvent => ({
+  id, timestamp, description, type: "note", room: null, guest: null, status: "unresolved", ...over,
+});
+type Thread = ModelOutput["threads"][number];
+const thread = (refs: [string, Thread["refs"][number]["effect"], string][], over: Partial<Thread> = {}): Thread => ({
+  title: "Issue", refs: refs.map(([sourceId, effect, quote]) => ({ sourceId, effect, quote })),
+  claims: [], action: null, urgency: [], containsInstructions: false, ...over,
+});
+const fake = (threads: Thread[], seen?: (s: Source[]) => void): ModelClient => ({
+  async extract(sources) { seen?.(sources); return { output: { threads, smallTalk: [] }, model: "fake" }; },
+});
+const post = (client: ModelClient, body: unknown) =>
+  createApp(client).request("/handover", { method: "POST", body: typeof body === "string" ? body : JSON.stringify(body) });
+const run = async (client: ModelClient, body: unknown) => (await (await post(client, body)).json()) as Handover;
+
+describe("dates and ingestion", () => {
+  it("assigns entries around 07:00 to the right morning, in hotel time", () => {
+    expect(morningFor("2026-05-30T06:59:59+08:00", "+08:00")).toBe("2026-05-30");
+    expect(morningFor("2026-05-30T07:00:00+08:00", "+08:00")).toBe("2026-05-31");
+    expect(morningFor("2026-05-29T22:30:00Z", "+08:00")).toBe("2026-05-30");
+  });
+
+  it.each([
+    ["## Night of Wed 27 May → morning Thu 28 May", "2026-05-28"],
+    ["## Night of 27 May", "2026-05-28"],
+    ["## Night of 27–28 May", "2026-05-28"],
+    ["## Night of 2026-05-27", "2026-05-28"],
+    ["## Morning of May 28, 2026", "2026-05-28"],
+    ["## 5月27日 → 5月28日", "2026-05-28"],
+    ["## Night of 31 Dec", "2026-01-01"],
+  ])("reads %s", (heading, want) => {
+    expect(headingMorning(heading, want.startsWith("2026-01") ? "2026-01-02" : "2026-05-30")).toBe(want);
+  });
+
+  it("keeps prose excerpts verbatim and dated", () => {
+    const { sources } = ingest({ ...base, events: sample.events, proseText: prose });
+    const log = sources.filter((s) => s.kind === "prose");
+    expect(log.length).toBeGreaterThan(7);
+    for (const s of log) {
+      expect(prose).toContain(s.text);
+      expect(s.morning).toBe("2026-05-28");
+    }
+  });
+
+  it("never shows the model a later entry, whatever the array order", async () => {
+    let ids: string[] = [];
+    await run(fake([], (s) => { ids = s.map((x) => x.id); }), { ...base, events: sample.events, proseText: prose, morningDate: "2026-05-29" });
+    expect(ids).toContain("evt_0015");
+    expect(ids).not.toContain("evt_0014");
+    expect(ids).not.toContain("evt_0018");
+  });
+});
+
+describe("reconciliation", () => {
+  const leak = [
+    event("a", "2026-05-27T01:00:00+08:00", "Leak near room 215."),
+    event("b", "2026-05-29T01:00:00+08:00", "Leak near room 215 stopped.", { status: "resolved" }),
+  ];
+  const leakThread = thread([["a", "open", "Leak"], ["b", "resolved", "stopped"]]);
+
+  it.each([
+    ["2026-05-27", "new_tonight"], ["2026-05-28", "still_open"],
+    ["2026-05-29", "newly_resolved"], ["2026-05-30", "resolved_earlier"],
+  ])("on %s the leak is %s", async (morningDate, state) => {
+    const out = await run(fake([leakThread]), { ...base, events: leak, morningDate });
+    expect(out.items.map((i) => i.state)).toEqual([state]);
+  });
+
+  it("reopens a settled issue when it is disputed", async () => {
+    const out = await run(
+      fake([thread([["a", "open", "Not charged"], ["b", "resolved", "Charged"], ["c", "open", "disputes"]])]),
+      { ...base, events: [
+        event("a", "2026-05-27T01:00:00+08:00", "Not charged", { room: "312" }),
+        event("b", "2026-05-28T01:00:00+08:00", "Charged", { room: "312", status: "resolved" }),
+        event("c", "2026-05-29T01:00:00+08:00", "Guest disputes it", { room: "312" }),
+      ] },
+    );
+    expect(out.items[0]).toMatchObject({ state: "still_open", priority: "pending" });
+  });
+
+  it("does not let another room's entry close an issue", async () => {
+    const out = await run(fake([thread([["a", "open", "Aircon"], ["b", "resolved", "fixed"]])]), { ...base, events: [
+      event("a", "2026-05-29T01:00:00+08:00", "Aircon broken", { room: "112" }),
+      event("b", "2026-05-30T01:00:00+08:00", "Aircon fixed", { room: "118", status: "resolved" }),
+    ] });
+    expect(out.items.find((i) => i.refs.includes("a"))!.state).toBe("still_open");
+  });
+
+  it("does not let the model close an entry whose status is open", async () => {
+    const out = await run(fake([thread([["a", "resolved", "Safe jammed"]])]), { ...base, events: [event("a", "2026-05-30T01:00:00+08:00", "Safe jammed")] });
+    expect(out.items[0]!.priority).toBe("pending");
+  });
+});
+
+describe("grounding", () => {
+  const one = [event("a", "2026-05-30T00:45:00+08:00", "Guest leaves tomorrow morning. Deposit SGD 100 unpaid.", { room: "309" }),
+    event("z", "2026-05-30T01:00:00+08:00", "Smooth.", { guest: "Priya Nair", status: "resolved" })];
+  const claim = (text: string, quote = "Deposit SGD 100 unpaid", sourceId = "a") => ({ kind: "fact" as const, text, quote, sourceId });
+
+  it("drops claims with invented numbers, guests, quotes or sources", async () => {
+    const out = await run(fake([thread([["a", "open", "unpaid"]], {
+      claims: [claim("Deposit of SGD 100 is unpaid."), claim("Guest owes SGD 250."), claim("Priya Nair has not paid."),
+        claim("Manager approved a waiver.", "approved by manager"), claim("Paid.", "Smooth.", "z")],
+      action: "Collect SGD 900.",
+    })]), { ...base, events: one });
+    const item = out.items.find((i) => i.refs.includes("a"))!;
+    expect(item.text).toBe("Deposit of SGD 100 is unpaid.");
+    expect(item.flags.join()).toContain("4 generated statement(s)");
+    expect(item.action).not.toContain("900");
+  });
+
+  it("flags an ambiguous 'tomorrow' instead of choosing a date", async () => {
+    const out = await run(fake([thread([["a", "open", "unpaid"]])]), { ...base, events: one });
+    expect(out.warnings.join()).toContain("2026-05-30 or 2026-05-31");
+  });
+
+  it("shows an entry the model skipped", async () => {
+    const out = await run(fake([]), { ...base, events: one });
+    expect(out.items.find((i) => i.refs.includes("a"))!.text).toBe(one[0]!.description);
+  });
+
+  it("never sends embedded instructions to the model, and reports them", async () => {
+    let ids: string[] = [];
+    const out = await run(fake([], (s) => { ids = s.map((x) => x.id); }), { ...base, events: sample.events, proseText: prose });
+    expect(ids).not.toContain("evt_0026");
+    const item = out.items.find((i) => i.refs.includes("evt_0026"))!;
+    expect(item.priority).toBe("pending");
+    expect(item.flags.join()).toContain("not followed");
+  });
+
+  it("does not present moving money as the next step", async () => {
+    const out = await run(fake([thread([["a", "open", "unpaid"]], { action: "Charge SGD 100 to the card." })]), { ...base, events: one });
+    expect(out.items.find((i) => i.refs.includes("a"))!.action).toContain("decide before any money is moved");
+  });
+
+  it("gives every ref a source", async () => {
+    const out = await run(fake([]), { ...base, events: sample.events, proseText: prose });
+    for (const ref of out.items.flatMap((i) => i.refs)) expect(out.sources[ref]?.text).toBeTruthy();
+  });
+});
+
+describe("API failures", () => {
+  it("warns on an empty feed without calling the model", async () => {
+    const out = await run({ extract: async () => { throw new Error("called"); } }, base);
+    expect(out).toMatchObject({ items: [], sources: {}, warnings: ["No input received; verify the feed."] });
+  });
+
+  it("warns when the requested shift has no entries", async () => {
+    const out = await run(fake([]), { ...base, morningDate: "2026-06-05", events: [event("a", "2026-05-30T01:00:00+08:00", "Open issue")] });
+    expect(out.warnings.join()).toContain("No entries for the shift ending 2026-06-05");
+  });
+
+  it.each([
+    ["malformed JSON", "{"],
+    ["an impossible date", { ...base, morningDate: "2026-02-30" }],
+    ["a bad timestamp", { ...base, events: [event("a", "yesterday", "x")] }],
+    ["an impossible timestamp", { ...base, events: [event("a", "2026-02-30T01:00:00+08:00", "x")] }],
+    ["a wrong field type", { ...base, proseText: 5 }],
+    ["a missing field", { hotel, events: [], morningDate: "2026-05-30" }],
+    ["null", null],
+  ])("rejects %s with 400", async (_name, body) => {
+    expect((await post(fake([]), body)).status).toBe(400);
+  });
+
+  it("reports a model failure as 503 with no items", async () => {
+    const res = await post(
+      { extract: async () => { throw new GenerationError("model_unavailable", "Down."); } },
+      { ...base, events: [event("q", "2026-05-30T01:00:00+08:00", "Unique failure case")] },
+    );
+    expect(res.status).toBe(503);
+    expect(await res.json()).not.toHaveProperty("items");
+  });
+});
