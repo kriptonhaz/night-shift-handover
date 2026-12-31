@@ -33,7 +33,7 @@ An entry whose own status is open always counts as open, whatever the model says
 5. Text aimed at the tool is withheld from the model and listed for review.
 6. A next step that would move money is replaced with a request to decide.
 
-Each item has `statements`: every sentence with the source ID and the exact words it rests on, or a note that code worked it out. The browser view shows them above the original entries.
+Each item has `statements`: every generated or worked-out sentence with the source ID and the exact words it rests on, or a note that code worked it out. The browser view shows them above the original entries. General flags, such as "No room or guest is recorded", are only in `flags` and refer to the item's sources as a whole.
 
 The next step is a suggestion, not a statement from the log, and is labelled so. Only its numbers and guest names are checked.
 
