@@ -45,6 +45,15 @@ export interface Source {
   status: string | null;
 }
 
+/** One sentence of an item with what it rests on. `text` and `flags` hold the same sentences without it. */
+export interface Statement {
+  /** `fact` and `uncertainty` are worded by the model and quote a source. `check` is worked out by code. */
+  kind: "fact" | "uncertainty" | "check";
+  text: string;
+  /** `quote` is verbatim. It is null when the entry's own fields, such as its time, are the evidence. */
+  evidence: { sourceId: string; quote: string | null }[];
+}
+
 export interface Item {
   title: string;
   text: string;
@@ -53,6 +62,7 @@ export interface Item {
   refs: string[];
   action: string | null;
   flags: string[];
+  statements: Statement[];
   /** Why the item has its priority, for the reader and for debugging. */
   priorityReasons: string[];
 }

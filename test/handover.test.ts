@@ -261,6 +261,54 @@ describe("grounding", () => {
   });
 });
 
+describe("gaps worked out by code", () => {
+  const sampleRun = (threads: Thread[], morningDate: string) => run(fake(threads), { ...base, events: sample.events, proseText: prose, morningDate });
+  const flagsOf = (out: Handover, id: string) => out.items.find((i) => i.refs.includes(id))!.flags.join(" ");
+
+  it("compares an unclear departure with the recorded length of stay", async () => {
+    const out = await sampleRun([thread([["evt_0014", "open", "never collected"]])], "2026-05-30");
+    const item = out.items.find((i) => i.refs.includes("evt_0014"))!;
+    expect(item.flags.join()).toContain("2026-05-30 or 2026-05-31. The check-in entry says 4 nights from the night of 2026-05-26, which would end on 2026-05-30.");
+    expect(item.refs).toContain("evt_0006");
+  });
+
+  it("works out a limit counted from check-in, and says when it cannot", async () => {
+    const out = await sampleRun([thread([["evt_0003", "open", "not scanned"], ["evt_0009", "open", "could not be scanned"], ["evt_0019", "open", "backlog"]])], "2026-05-30");
+    expect(flagsOf(out, "evt_0019")).toContain("Room 204: check-in was logged at 2026-05-25 23:14, so the 48-hour limit passed at 2026-05-27 23:14.");
+    expect(flagsOf(out, "evt_0019")).toContain("Rooms 207, 210 and 211: no single check-in time is recorded");
+  });
+
+  it("reports planned times that passed without an outcome", async () => {
+    const out = await sampleRun([], "2026-05-30");
+    expect(flagsOf(out, "evt_0017")).toContain("2026-05-29 05:30, has passed");
+    expect(out.items.find((i) => i.text.includes("208 房"))!.flags.join()).toContain("Both dates have passed");
+    const later = [event("a", "2026-05-30T04:50:00+08:00", "Guest leaving 05:30."), event("b", "2026-05-30T05:40:00+08:00", "Guest left, invoice still to send.")];
+    const known = await run(fake([thread([["a", "open", "leaving"], ["b", "open", "invoice"]])]), { ...base, events: later });
+    expect(known.items[0]!.flags.join()).not.toContain("no outcome");
+    const future = await run(fake([]), { ...base, events: [event("a", "2026-05-30T04:50:00+08:00", "Guest leaving 09:30.")] });
+    expect(future.items[0]!.flags.join()).not.toContain("has passed");
+  });
+
+  it("gives every statement evidence that is really in its source", async () => {
+    const claims = [{ kind: "fact" as const, text: "The deposit was never collected.", sourceId: "evt_0014", quote: "deposit was ... never re-attempted" }];
+    const out = await sampleRun([thread([["evt_0014", "open", "never collected"]], { claims })], "2026-05-30");
+    expect(out.items.find((i) => i.refs.includes("evt_0014"))!.text).toBe(claims[0]!.text);
+    for (const item of out.items) {
+      expect(item.statements.length).toBeGreaterThan(0);
+      for (const e of item.statements.flatMap((s) => s.evidence)) {
+        expect(item.refs).toContain(e.sourceId);
+        for (const part of e.quote?.split(" ... ") ?? []) expect(out.sources[e.sourceId]!.text).toContain(part);
+      }
+    }
+  });
+
+  it("rejects a shortened quote whose parts are not in order", async () => {
+    const claims = [{ kind: "fact" as const, text: "Wrong.", sourceId: "evt_0014", quote: "never re-attempted ... Guest checks out" }];
+    const out = await sampleRun([thread([["evt_0014", "open", "never collected"]], { claims })], "2026-05-30");
+    expect(out.items.find((i) => i.refs.includes("evt_0014"))!.text).not.toBe("Wrong.");
+  });
+});
+
 describe("repeated requests", () => {
   const body = { ...base, events: [event("a", "2026-05-30T01:00:00+08:00", "Safe jammed")] };
   const counting = () => {

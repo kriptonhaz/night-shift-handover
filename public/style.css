@@ -84,3 +84,8 @@ article .what + .evidence { margin-top: .75rem; }
   .row { display: grid; grid-template-columns: 7.5rem 1fr; gap: 0 1rem; }
   .label { line-height: 1.7; }
 }
+
+h4 { margin: 1rem 0 .25rem; font-size: .9rem; }
+.basis ul { margin: 0; padding-left: 1.2rem; }
+.basis li { margin-bottom: .6rem; }
+.basis li p { margin: 0; overflow-wrap: anywhere; }

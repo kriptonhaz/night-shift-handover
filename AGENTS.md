@@ -22,6 +22,7 @@ The service runs unattended and a manager acts on its output at 7am. A missing o
 | `src/model.ts` | Prompt and Gemini call |
 | `src/extract.ts` | Shared cache, second look at entries left out |
 | `src/reconcile.ts` | Evidence checks, state, priority, flags |
+| `src/checks.ts` | Contradictions and gaps worked out by code |
 | `src/app.ts` | HTTP, validation, errors |
 | `public/` | Browser view and sample data |
 

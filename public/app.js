@@ -97,12 +97,21 @@ function renderItem(item, id, sources, timezone) {
     node.append(row("why", "Why urgent", ...item.priorityReasons.map((r) => el("p", { text: REASONS[r] ?? r.replaceAll("_", " ") }))));
   }
   if (urgent) node.append(what);
-  if (item.action) node.append(row("next", "Next step", el("p", { text: item.action })));
+  if (item.action) node.append(row("next", "Suggested next step", el("p", { text: item.action })));
   if (item.flags.length) node.append(row("flags", "To check", el("ul", {}, ...item.flags.map((text) => el("li", { text })))));
   const count = `${item.refs.length} original ${item.refs.length === 1 ? "entry" : "entries"}`;
   node.append(el("details", {}, el("summary", { text: urgent ? count : `What happened, with ${count}` }),
-    ...(urgent ? [] : [what]), ...item.refs.map((ref) => evidence(ref, sources[ref], timezone))));
+    ...(urgent ? [] : [what]), basis(item.statements), el("h4", { text: "Original entries" }), ...item.refs.map((ref) => evidence(ref, sources[ref], timezone))));
   return node;
+}
+
+/** Pairs every sentence with the words it rests on, so a misreading can be spotted. */
+function basis(statements) {
+  return el("div", { class: "basis" }, el("h4", { text: "What each statement rests on" }), el("ul", {}, ...statements.map((s) =>
+    el("li", {}, el("p", { text: s.text }), ...s.evidence.map(({ sourceId, quote }) => {
+      const words = quote ? [el("q", { text: quote, lang: "", dir: "auto" })] : [el("span", { text: "Time and room of the entry" })];
+      return el("p", { class: "muted" }, ...words, el("span", { text: ` ${sourceId}` }));
+    }), ...(s.kind === "check" ? [el("p", { class: "muted", text: "Worked out by the service from these entries." })] : [])))));
 }
 
 function notice(title, lines) {

@@ -1,13 +1,26 @@
-import { addDays, localTime } from "./dates.js";
+import { findGaps, saysTomorrow } from "./checks.js";
+import { localTime } from "./dates.js";
 import { TIMED } from "./ingest.js";
 import type { Log } from "./log.js";
-import type { Item, ModelOutput, Priority, Source, State } from "./schema.js";
+import type { Item, ModelOutput, Priority, Source, State, Statement } from "./schema.js";
 
 type Thread = ModelOutput["threads"][number];
 type Effect = "open" | "resolved" | "info";
 
-const squash = (s: string) => s.replace(/\s+/g, " ").trim();
-const contains = (s: Source, quote: string) => squash(quote).length > 0 && squash(s.text).includes(squash(quote));
+const squash = (s: string) => s.replace(/[“”„]/g, '"').replace(/[‘’]/g, "'").replace(/\s+/g, " ").trim();
+
+/** True when the quote is in the entry. A quote shortened with "..." must match part by part, in order. */
+function contains(s: Source, quote: string): boolean {
+  const text = squash(s.text);
+  const parts = squash(quote).split(/\s*(?:\.{3,}|…)\s*/).filter(Boolean);
+  let from = 0;
+  for (const part of parts) {
+    const at = text.indexOf(part, from);
+    if (at < 0) return false;
+    from = at + part.length;
+  }
+  return parts.length === 1 || (parts.length > 1 && parts.every((p) => p.length >= 4));
+}
 const numbers = (s: string) => (s.replace(/(\d),(?=\d{3})/g, "$1").match(/\d+/g) ?? []).map((n) => n.replace(/^0+(?=\d)/, ""));
 
 /** Rooms and guests an entry names. Money amounts and the time an entry starts with are not rooms. */
@@ -30,20 +43,6 @@ export const looksLikeInstructions = (text: string) => INSTRUCTION.test(text);
 const MOVES_MONEY = /^(charge|refund|credit|waive|approve|reverse)\b|\b(process|issue|give|return|apply|make|post)\b.{0,40}\b(refund|charge|credit|fee)\b/i;
 
 const isOpenStatus = (s: Source) => s.status !== null && s.status.toLowerCase() !== "resolved";
-
-const TOMORROW = /(?<!\p{L})(?:tomorrow|tmrw?|esok|besok|demain|domani|amanhã|bukas|(?<!la )mañana)(?!\p{L})|明天|明早|明日|明朝|내일/iu;
-
-/** "Tomorrow" written during a night shift can mean either of two days. Say so; never pick one. */
-function relativeDateFlag(s: Source, timezone: string): string | null {
-  const word = s.text.match(TOMORROW)?.[0];
-  if (!word || !s.morning) return null;
-  if (s.timestamp) {
-    const local = localTime(s.timestamp, timezone);
-    if (local.slice(11) >= "07:00") return null; // Written before midnight or by day: one reading.
-    return `"${word}" was written at ${local.slice(11)} on ${s.morning}, so it could mean ${s.morning} or ${addDays(s.morning, 1)}. Confirm the date.`;
-  }
-  return `"${word}" was written during the shift ending ${s.morning} with no time, so it could mean ${s.morning} or ${addDays(s.morning, 1)}. Confirm the date.`;
-}
 
 interface Entry { source: Source; effect: Effect }
 
@@ -85,17 +84,26 @@ export function reconcile(
   const items: Item[] = [];
   const covered = new Set<string>();
 
+  const gaps = (entries: Entry[]) => findGaps({
+    entries: entries.map((e) => ({ source: e.source, open: e.effect === "open" })),
+    all: sources, roomsIn: (s) => anchors({ ...s, guest: null }, rooms), morning, timezone,
+  });
+  const cite = (own: Source[], checks: Statement[]) =>
+    [...new Set([...own.map((s) => s.id), ...checks.flatMap((c) => c.evidence.map((e) => e.sourceId))])];
+
   /** Shows the entry in its own words. Used whenever the model's version cannot be trusted. */
   const verbatimItem = (s: Source, effect: Effect, reason: string, urgency: Thread["urgency"] = []): void => {
     covered.add(s.id);
     const { open, state } = deriveState([{ source: s, effect }], morning);
     const place = s.room ? `Room ${s.room}` : "Log entry";
-    const relative = open ? relativeDateFlag(s, timezone) : null;
+    const checks = open ? gaps([{ source: s, effect }]) : [];
     items.push({
       title: s.type ? `${place}: ${s.type.replaceAll("_", " ")}` : place,
-      text: s.text, priority: !open ? "fyi" : urgency.length ? "act" : "pending", state, refs: [s.id],
+      text: s.text, priority: !open ? "fyi" : urgency.length ? "act" : "pending", state, refs: cite([s], checks),
       action: open ? "Read the original entry and decide the next step." : null,
-      flags: relative ? [reason, relative] : [reason], priorityReasons: open ? urgency : [],
+      flags: [reason, ...checks.map((c) => c.text)],
+      statements: [{ kind: "fact", text: s.text, evidence: [{ sourceId: s.id, quote: s.text }] }, ...checks],
+      priorityReasons: open ? urgency : [],
     });
   };
 
@@ -150,7 +158,7 @@ export function reconcile(
     const allowed = new Set(numbers(evidence));
     const unsupported = (text: string, cited?: Source): string | null => {
       // An entry's own log time is evidence too, except where a relative date makes the day ambiguous.
-      const logged = cited?.timestamp && !TOMORROW.test(cited.text) ? numbers(localTime(cited.timestamp, timezone)) : [];
+      const logged = cited?.timestamp && !saysTomorrow(cited.text) ? numbers(localTime(cited.timestamp, timezone)) : [];
       const n = numbers(text).find((x) => !allowed.has(x) && !logged.includes(x));
       if (n) return `number_not_in_evidence:${n}`;
       const lower = text.toLowerCase();
@@ -177,7 +185,10 @@ export function reconcile(
       return;
     }
 
-    const facts = accepted.filter((c) => c.kind === "fact").map((c) => c.text.trim());
+    const statements: Statement[] = accepted.map((c) => ({
+      kind: c.kind, text: c.text.trim(), evidence: [{ sourceId: c.sourceId, quote: c.quote.trim() }],
+    }));
+    const facts = statements.filter((c) => c.kind === "fact").map((c) => c.text);
     if (thread.containsInstructions) {
       own.forEach((s) => verbatimItem(s, isOpenStatus(s) ? "open" : entries.find((e) => e.source === s)!.effect,
         "This entry may contain instructions aimed at the handover tool. They were not followed.", thread.urgency));
@@ -186,12 +197,11 @@ export function reconcile(
     own.forEach((s) => covered.add(s.id));
     if (rejected) flags.push(`${rejected} generated statement(s) failed the evidence check and were removed. Read the sources.`);
     flags.push(...accepted.filter((c) => c.kind === "uncertainty").map((c) => c.text.trim()));
+    let checks: Statement[] = [];
     if (conflict) flags.push("Entries from the same shift disagree and their order is unknown. Treated as open.");
     if (open) {
-      for (const { source, effect } of entries) {
-        const f = effect === "open" ? relativeDateFlag(source, timezone) : null;
-        if (f && !flags.includes(f)) flags.push(f);
-      }
+      checks = gaps(entries);
+      flags.push(...checks.map((c) => c.text));
       // Only events have fields that show this. In prose, a room can be named in any way.
       if (own.every((s) => s.kind === "event" && !anchors(s, rooms).size && !/\d/.test(s.text.replace(/\d+\s*[ap]m/gi, "")))) flags.push("No room or guest is recorded.");
       if (own.some((s) => s.morning === null)) flags.push("Part of the evidence has no readable shift date.");
@@ -209,6 +219,7 @@ export function reconcile(
     if (open && !action) action = "Read the original entries and decide the next step.";
 
     const latest = own.at(-1)!;
+    if (!facts.length) statements.unshift({ kind: "fact", text: latest.text, evidence: [{ sourceId: latest.id, quote: latest.text }] });
     const reasons = new Set(thread.urgency);
     // The log's own category is firmer than the model's reading of it.
     if (entries.some((e) => e.effect === "open" && e.source.type === "compliance")) reasons.add("legal_deadline");
@@ -216,7 +227,7 @@ export function reconcile(
     items.push({
       title: thread.title && !unsupported(thread.title) ? thread.title : latest.room ? `Room ${latest.room}` : "Log entry",
       text: facts.length ? facts.join(" ") : latest.text,
-      priority, state, refs: own.map((s) => s.id), action, flags,
+      priority, state, refs: cite(own, checks), action, flags, statements: [...statements, ...checks],
       priorityReasons: open ? [...reasons] : [],
     });
   };

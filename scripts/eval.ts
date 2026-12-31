@@ -41,7 +41,14 @@ await Promise.all(mornings.map(async (morningDate) => {
   check("every entry was sorted by the model", !out.items.some((i) => i.flags.some((f) => f.includes("could not be linked"))));
   const refund = has("evt_0017");
   check("220 refund is not presented as an instruction", !/process|issue|before 05:30/i.test(refund?.action ?? ""));
+  const flagged = (id: string, re: RegExp) => out.items.some((i) => i.refs.includes(id) && i.flags.some((f) => re.test(f)));
+  check("every statement has evidence", out.items.every((i) => i.statements.length && i.statements.every((s) => s.evidence.length && s.evidence.every((e) => i.refs.includes(e.sourceId)))));
+  check("208 has no recorded outcome", out.items.some((i) => i.refs.some((r) => /208/.test(out.sources[r]!.text)) && i.flags.some((f) => /no outcome is recorded/.test(f))));
+  check("220 departure passed without an outcome", flagged("evt_0017", /05:30, has passed/));
   if (last) {
+    check("309 stay length is compared with 'tomorrow'", flagged("evt_0014", /4 nights .* 2026-05-30/));
+    check("204 deadline has passed", flagged("evt_0019", /Room 204: .*passed at/));
+    check("207, 210, 211 deadline cannot be confirmed", flagged("evt_0019", /207, 210 and 211: .*cannot be confirmed/));
     check("ambiguous 309 departure is flagged", has("evt_0014")?.flags.some((f) => f.includes("2026-05-31")));
     check("226 damage is pending, not approved", isOpen(has("evt_0023")));
     check("230 deposit waiver needs no action", has("evt_0025")?.priority === "fyi");
