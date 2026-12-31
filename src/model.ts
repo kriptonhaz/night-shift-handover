@@ -5,10 +5,56 @@ import type { Log } from "./log.js";
 import { modelOutputSchema, type ModelOutput, type Source } from "./schema.js";
 
 export interface ModelClient {
-  extract(sources: Source[], log: Log): Promise<{ output: ModelOutput; model: string }>;
+  /** `only` limits a follow-up call to one model and a shorter time. */
+  extract(sources: Source[], log: Log, only?: string): Promise<{ output: ModelOutput; model: string }>;
 }
 
-export const PROMPT_VERSION = "1";
+/** Raise this when the prompt changes, so cached answers to the old one are not reused. */
+export const PROMPT_VERSION = "3";
+
+type FailureCode = "model_unavailable" | "model_invalid_output";
+
+// Best first. The last is less thorough but answers in about 10 s when the others are overloaded.
+const DEFAULT_MODELS = "gemini-helium,gemini-4-hydrogen,gemini-3.5-flash-lite";
+
+// The first two usually take 35 to 60 s. Both budgets together must stay below maxDuration in vercel.json.
+const ATTEMPT_MS = 90_000;
+const HEDGE_MS = 25_000;
+const BUDGET_MS = 150_000;
+const FOLLOW_UP_MS = 45_000;
+
+/**
+ * Runs attempts in order and returns the first success. The next one starts when the current one
+ * fails, or alongside it once it is slow, so one overloaded model does not use up the time budget.
+ */
+export function firstSuccess<T>(attempts: ((signal: AbortSignal) => Promise<T>)[], hedgeMs: number, budgetMs: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = new AbortController();
+    let next = 0;
+    let running = 0;
+    let hedge: NodeJS.Timeout | undefined;
+    const finish = (act: () => void) => { clearTimeout(hedge); clearTimeout(budget); act(); abort.abort(); };
+    const budget = setTimeout(
+      () => finish(() => reject(new GenerationError("model_unavailable", "The language model took too long."))), budgetMs);
+    const start = () => {
+      clearTimeout(hedge);
+      const run = attempts[next++];
+      if (!run) return;
+      running++;
+      if (next < attempts.length) hedge = setTimeout(start, hedgeMs);
+      run(abort.signal).then(
+        (value) => finish(() => resolve(value)),
+        (err) => {
+          running--;
+          if (abort.signal.aborted) return;
+          if (next < attempts.length) start();
+          else if (running === 0) finish(() => reject(err));
+        },
+      );
+    };
+    start();
+  });
+}
 
 const SYSTEM = `You link hotel front-desk entries into issue threads for a morning manager.
 
@@ -32,8 +78,9 @@ claims are short English sentences that together tell the manager the current si
 - Lead with the present state, then only the history needed to act. Two or three facts are usually enough.
 - "fact" is stated by the source. "uncertainty" is missing, contradictory, assumed or unverifiable information.
 - Each claim rests on one entry: give its sourceId and an exact, contiguous, untranslated quote from its text.
+- The manager reads this at 07:00 on the latest shiftMorning. Times before that have passed. If an entry planned something for such a time and no outcome is recorded, say so as an uncertainty, and make the action a check of what happened.
 - Attribute allegations ("Guest says ...").
-- Use only numbers that appear in the entries of the thread. Write any other count as a word.
+- Use only numbers that appear in the text of the thread's entries, or in the loggedAt of the entry the claim cites (to say when something was logged, such as a check-in that starts a deadline). Write any other count as a word.
 - Never convert a relative date ("tomorrow") to a calendar date. Quote it as written.
 - Do not say a deadline has passed unless the entries give both the start time and the limit.
 - A room number alone does not prove that two entries concern the same guest. Raise it as an uncertainty when it matters.
@@ -54,10 +101,10 @@ const { $schema: _unused, ...JSON_SCHEMA } = z.toJSONSchema(modelOutputSchema);
 
 export function geminiClient(): ModelClient {
   return {
-    async extract(sources, log) {
+    async extract(sources, log, only) {
       const apiKey = process.env.GEMINI_API_KEY;
       if (!apiKey) throw new GenerationError("not_configured", "The language model is not configured.");
-      const models = (process.env.GEMINI_MODELS || "gemini-helium,gemini-4-hydrogen").split(",").map((m) => m.trim());
+      const models = only ? [only] : (process.env.GEMINI_MODELS || DEFAULT_MODELS).split(",").map((m) => m.trim());
       const ai = new GoogleGenAI({ apiKey });
       const input = JSON.stringify(
         sources.map((s) => ({
@@ -66,33 +113,52 @@ export function geminiClient(): ModelClient {
         })),
       );
 
-      let code: "model_unavailable" | "model_invalid_output" = "model_unavailable";
-      for (const model of models) {
+      const attempt = async (model: string, signal: AbortSignal) => {
         const started = Date.now();
+        let stage: FailureCode = "model_unavailable";
+        // The SDK does not always settle when its signal aborts (seen: 190 s after a 90 s limit),
+        // so the limit is also enforced here.
+        const limit = new AbortController();
+        let giveUp!: (reason: Error) => void;
+        const limitReached = new Promise<never>((_, reject) => { giveUp = reject; });
+        limitReached.catch(() => {});
+        const stop = () => { limit.abort(); giveUp(new DOMException("Attempt stopped", "TimeoutError")); };
+        const timer = setTimeout(stop, ATTEMPT_MS);
+        signal.addEventListener("abort", stop, { once: true });
         try {
-          const result = await ai.interactions.create(
+          const call = ai.interactions.create(
             {
               model,
               input,
               system_instruction: SYSTEM,
               store: false,
-              generation_config: { seed: 7, thinking_level: "medium" },
+              generation_config: { seed: 7, thinking_level: process.env.GEMINI_THINKING || "medium" },
               response_format: { type: "text", mime_type: "application/json", schema: JSON_SCHEMA },
             },
-            { timeout_ms: 110_000, retries: { strategy: "none" } },
+            { retries: { strategy: "none" }, fetch_options: { signal: limit.signal } },
           );
-          code = "model_invalid_output";
+          call.catch(() => {}); // It may still fail after the limit; that is already handled.
+          const result = await Promise.race([call, limitReached]);
+          stage = "model_invalid_output";
           const output = modelOutputSchema.parse(JSON.parse(result.output_text ?? ""));
           log("info", "model_ok", { model, ms: Date.now() - started, threads: output.threads.length });
           return { output, model };
         } catch (err) {
           const e = err as { name?: string; status?: number; statusCode?: number };
-          log("warn", "model_attempt_failed", {
-            model, ms: Date.now() - started, error: e.name, httpStatus: e.status ?? e.statusCode ?? null, stage: code,
-          });
+          if (!signal.aborted) {
+            log("warn", "model_attempt_failed", {
+              model, ms: Date.now() - started, error: e.name, httpStatus: e.status ?? e.statusCode ?? null, stage,
+            });
+          }
+          throw new GenerationError(stage, "The language model did not return a usable result.");
+        } finally {
+          clearTimeout(timer);
+          signal.removeEventListener("abort", stop);
         }
-      }
-      throw new GenerationError(code, "The language model did not return a usable result.");
+      };
+      // The last model gets a second turn, because overload errors are often brief.
+      const turns = only ? models : [...models, models.at(-1)!];
+      return firstSuccess(turns.map((m) => (signal: AbortSignal) => attempt(m, signal)), HEDGE_MS, only ? FOLLOW_UP_MS : BUDGET_MS);
     },
   };
 }

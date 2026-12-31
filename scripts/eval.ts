@@ -1,4 +1,5 @@
 // Runs the supplied data through the real model and checks facts that must hold. Uses API quota.
+// Mornings run at the same time. Pass dates to run only some: npm run eval -- 2026-05-30
 import { readFileSync } from "node:fs";
 import { createApp } from "../src/app.js";
 import { geminiClient } from "../src/model.js";
@@ -8,15 +9,18 @@ const { hotel, events } = JSON.parse(readFileSync("public/data/events.json", "ut
 const proseText = readFileSync("public/data/night-logs.md", "utf8");
 const app = createApp(geminiClient());
 let failed = 0;
-const check = (name: string, ok: unknown) => { if (!ok) failed++; console.log(`${ok ? "PASS" : "FAIL"}  ${name}`); };
+const mornings = process.argv.length > 2 ? process.argv.slice(2) : ["2026-05-29", "2026-05-30"];
 
-for (const morningDate of ["2026-05-29", "2026-05-30"]) {
+await Promise.all(mornings.map(async (morningDate) => {
+  const lines: string[] = [];
+  const print = (line: string) => lines.push(line);
+  const check = (name: string, ok: unknown) => { if (!ok) failed++; print(`${ok ? "PASS" : "FAIL"}  ${name}`); };
   const res = await app.request("/handover", { method: "POST", body: JSON.stringify({ hotel, events, proseText, morningDate }) });
-  console.log(`\n=== ${morningDate} (${res.status})`);
+  print(`\n=== ${morningDate} (${res.status})`);
   const out = (await res.json()) as Handover;
   check("responds with 200", res.status === 200);
-  if (res.status !== 200) continue;
-  for (const i of out.items) console.log(`  [${i.priority}/${i.state}] ${i.title}\n     ${i.text}\n     next: ${i.action}\n     flags: ${i.flags.join(" | ")}\n     refs: ${i.refs.join(", ")}`);
+  if (res.status !== 200) return console.log(lines.join("\n"));
+  for (const i of out.items) print(`  [${i.priority}/${i.state}] ${i.title}\n     ${i.text}\n     next: ${i.action}\n     flags: ${i.flags.join(" | ")}\n     refs: ${i.refs.join(", ")}`);
 
   const withText = (re: RegExp) => out.items.filter((i) => i.refs.some((r) => re.test(out.sources[r]!.text)));
   const isOpen = (i?: Item) => i && i.priority !== "fyi";
@@ -32,6 +36,8 @@ for (const morningDate of ["2026-05-29", "2026-05-30"]) {
   check("309 name check is still open", has("evt_0006")?.state === "still_open");
   check("passports are open and urgent", has("evt_0009")?.priority === "act" && has("evt_0003")?.state === "still_open");
   check("wifi complaint is not treated as fixed", withText(/wifi/i).some(isOpen));
+  const refund = has("evt_0017");
+  check("220 refund is not presented as an instruction", !/process|issue|before 05:30/i.test(refund?.action ?? ""));
   if (last) {
     check("ambiguous 309 departure is flagged", has("evt_0014")?.flags.some((f) => f.includes("2026-05-31")));
     check("226 damage is pending, not approved", isOpen(has("evt_0023")));
@@ -41,6 +47,7 @@ for (const morningDate of ["2026-05-29", "2026-05-30"]) {
   } else {
     check("nothing from the next night appears", !["evt_0014", "evt_0018", "evt_0019", "evt_0026"].some((id) => id in out.sources));
   }
-}
+  console.log(lines.join("\n"));
+}));
 console.log(failed ? `\n${failed} check(s) failed` : "\nAll checks passed");
-process.exitCode = failed ? 1 : 0;
+process.exit(failed ? 1 : 0); // Do not wait for abandoned requests to close.

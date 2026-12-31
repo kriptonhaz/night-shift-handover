@@ -18,7 +18,7 @@ npm run dev            # http://localhost:3000
 ```sh
 npm test               # no key or network needed
 npm run typecheck
-npm run eval           # runs 29 and 30 May through the real model; uses quota
+npm run eval           # runs 29 and 30 May through the real model; uses quota. Add a date to run one morning.
 ```
 
 ## Call it

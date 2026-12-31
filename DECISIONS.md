@@ -22,18 +22,27 @@ The model groups entries into issues and says whether each entry opens, resolves
 - Closed this shift after being open earlier: `newly_resolved`. Closed before: `resolved_earlier`.
 - A dispute after a settlement reopens the issue.
 
-The model cannot close an entry whose own status is open. An entry naming only different rooms or guests cannot close an issue. Entries at or after 07:00 go to the next morning, so daytime entries are kept.
+An entry whose own status is open always counts as open, whatever the model says. An entry naming only different rooms or guests cannot close an issue. Entries at or after 07:00 go to the next morning, so daytime entries are kept.
 
 ## Grounding
 
 1. The prose log is split by code, so excerpts are verbatim.
 2. Each generated sentence must cite an entry in its issue and quote it exactly. Numbers and known guest names must appear in that issue's evidence. Failures are removed and flagged.
-3. Entries the model skips are shown as written.
+3. Entries the model skips are sent to it once more. If they are skipped again, they are shown as written.
 4. "Tomorrow" written during a night shift is flagged with both possible dates.
 5. Text aimed at the tool is withheld from the model and listed for review.
 6. A next step that would move money is replaced with a request to decide.
 
 **What this does not catch:** a sentence with a real quote and correct numbers can still misstate what the quote means. The source is one click away, but the check is not automatic.
+
+## Model availability
+
+The free Gemini tier was overloaded or out of quota during most of the build, so three models are tried. The next one starts when the previous one fails or takes over 25 s, and the first valid answer is used.
+
+- `gemini-helium` and `gemini-4-hydrogen` passed every check in `npm run eval` for a morning when they answered with the default settings, usually in 35 to 60 s.
+- `gemini-3.5-flash-lite` answers in about 10 s but groups less carefully. It lists the parcel held for room 117 as FYI instead of pending.
+- Because different models may answer, wording and grouping can differ between requests that are not cached.
+- If all of them fail, the response is a 503.
 
 ## Limits on unseen input
 
@@ -46,7 +55,7 @@ The model cannot close an entry whose own status is open. An entry naming only d
 ## AI use
 
 - **Where it helped most:** _to fill in by the author._
-- **A change that was checked:** the AI-written extraction cache was shared by all model clients. `npx vitest run` failed 2 of 33 tests because one test received another's answer. The cache is now kept per client, and all 33 pass (fixed before commit 43a6e54).
+- **A claim that was checked:** the AI-written Gemini call relied on an abort signal to stop slow attempts, and the AI said this worked after a local test. The `npm run eval` log disproved it: with a 90 s limit, one attempt ended after 190 s. The time limit is now enforced in our own code. In the next run every slow attempt stopped at 90 s. Fixed in "Handle overloaded models and tighten state rules".
 
 ## Hours 3 to 6
 

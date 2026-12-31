@@ -4,7 +4,7 @@ import { createApp } from "../src/app.js";
 import { headingMorning, morningFor } from "../src/dates.js";
 import { GenerationError } from "../src/errors.js";
 import { ingest } from "../src/ingest.js";
-import type { ModelClient } from "../src/model.js";
+import { firstSuccess, type ModelClient } from "../src/model.js";
 import type { Handover, HotelEvent, ModelOutput, Source } from "../src/schema.js";
 
 beforeAll(() => { process.env.LOG_SILENT = "1"; });
@@ -102,6 +102,33 @@ describe("reconciliation", () => {
     expect(out.items.find((i) => i.refs.includes("a"))!.state).toBe("still_open");
   });
 
+  it("counts an unresolved entry as open even when the model calls it background", async () => {
+    const out = await run(fake([thread([["a", "info", "Not charged"], ["b", "open", "disputes"]])]), { ...base, events: [
+      event("a", "2026-05-27T01:00:00+08:00", "Not charged", { room: "312" }),
+      event("b", "2026-05-30T01:00:00+08:00", "Guest disputes it", { room: "312" }),
+    ] });
+    expect(out.items[0]!.state).toBe("still_open");
+  });
+
+  it("treats an open compliance entry as urgent even when the model does not", async () => {
+    const out = await run(fake([thread([["a", "open", "not scanned"]])]), { ...base, events: [
+      event("a", "2026-05-30T01:00:00+08:00", "Passport not scanned", { type: "compliance" }),
+    ] });
+    expect(out.items[0]).toMatchObject({ priority: "act", priorityReasons: ["legal_deadline"] });
+  });
+
+  it("asks once more about entries the model skipped", async () => {
+    const calls: string[][] = [];
+    const client: ModelClient = { async extract(sources) {
+      calls.push(sources.map((s) => s.id));
+      const id = sources[0]!.id;
+      return { output: { threads: [thread([[id, "open", "Safe"]], { urgency: ["guest_departure_at_risk"] })], smallTalk: [] }, model: "fake" };
+    } };
+    const out = await run(client, { ...base, events: ["a", "b"].map((id, i) => event(id, `2026-05-30T0${i}:00:00+08:00`, "Safe jammed")) });
+    expect(calls).toEqual([["a", "b"], ["b"]]);
+    expect(out.items.map((i) => i.priority)).toEqual(["act", "act"]);
+  });
+
   it("does not let the model close an entry whose status is open", async () => {
     const out = await run(fake([thread([["a", "resolved", "Safe jammed"]])]), { ...base, events: [event("a", "2026-05-30T01:00:00+08:00", "Safe jammed")] });
     expect(out.items[0]!.priority).toBe("pending");
@@ -130,6 +157,16 @@ describe("grounding", () => {
     expect(out.warnings.join()).toContain("2026-05-30 or 2026-05-31");
   });
 
+  it("accepts an entry's own log date, but not as the meaning of 'tomorrow'", async () => {
+    const events = [event("in", "2026-05-25T23:14:00+08:00", "Passport not scanned."), one[0]!];
+    const out = await run(fake([
+      thread([["in", "open", "not scanned"]], { claims: [claim("Not scanned at check-in on 25 May at 23:14.", "not scanned", "in")] }),
+      thread([["a", "open", "unpaid"]], { claims: [claim("Guest leaves on 30 May.", "Guest leaves tomorrow morning")] }),
+    ]), { ...base, events });
+    expect(out.items.find((i) => i.refs.includes("in"))!.text).toContain("25 May");
+    expect(out.items.find((i) => i.refs.includes("a"))!.text).not.toContain("30 May");
+  });
+
   it("shows an entry the model skipped", async () => {
     const out = await run(fake([]), { ...base, events: one });
     expect(out.items.find((i) => i.refs.includes("a"))!.text).toBe(one[0]!.description);
@@ -144,8 +181,8 @@ describe("grounding", () => {
     expect(item.flags.join()).toContain("not followed");
   });
 
-  it("does not present moving money as the next step", async () => {
-    const out = await run(fake([thread([["a", "open", "unpaid"]], { action: "Charge SGD 100 to the card." })]), { ...base, events: one });
+  it.each(["Charge SGD 100 to the card.", "Prepare the invoice and process the SGD 100 deposit refund."])("does not present moving money as the next step: %s", async (action) => {
+    const out = await run(fake([thread([["a", "open", "unpaid"]], { action })]), { ...base, events: one });
     expect(out.items.find((i) => i.refs.includes("a"))!.action).toContain("decide before any money is moved");
   });
 
@@ -186,4 +223,15 @@ describe("API failures", () => {
     expect(res.status).toBe(503);
     expect(await res.json()).not.toHaveProperty("items");
   });
+});
+
+describe("model attempts", () => {
+  const ok = async () => "ok";
+  const down = async () => { throw new Error("down"); };
+  const hang = () => new Promise<string>(() => {});
+
+  it("moves on after a failure", async () => { expect(await firstSuccess([down, ok], 1000, 2000)).toBe("ok"); });
+  it("starts the next attempt when one is slow", async () => { expect(await firstSuccess([hang, ok], 10, 2000)).toBe("ok"); });
+  it("fails when every attempt fails", async () => { await expect(firstSuccess([down, down], 10, 2000)).rejects.toThrow("down"); });
+  it("stops at the time budget", async () => { await expect(firstSuccess([hang], 10, 30)).rejects.toThrow("too long"); });
 });

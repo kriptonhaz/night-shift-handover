@@ -53,6 +53,21 @@ export async function generateHandover(
       result.meta.cached = true;
     } else {
       const fresh = await client.extract(safe, log);
+      const used = new Set([...fresh.output.threads.flatMap((t) => t.refs.map((r) => r.sourceId)), ...fresh.output.smallTalk]);
+      const missed = safe.filter((s) => !used.has(s.id));
+      if (missed.length && missed.length < safe.length) {
+        // One more look at skipped entries, so an urgent one is not left without a priority.
+        log("warn", "entries_missed", { sourceIds: missed.map((s) => s.id), model: fresh.model });
+        try {
+          const more = await client.extract(missed, log, fresh.model);
+          fresh.output = {
+            threads: [...fresh.output.threads, ...more.output.threads],
+            smallTalk: [...fresh.output.smallTalk, ...more.output.smallTalk],
+          };
+        } catch {
+          log("warn", "follow_up_failed"); // The entries are still shown as written.
+        }
+      }
       cache.set(key, fresh);
       if (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
       extracted = fresh;

@@ -24,6 +24,8 @@ const INSTRUCTION =
   /\b(ignore|disregard|forget)\b.{0,30}\b(all|other|previous|prior|above|items|instructions)\b|\bsystem (note|prompt|message|override)\b|\b(handover|ai) (tool|assistant|system)\b/i;
 export const looksLikeInstructions = (text: string) => INSTRUCTION.test(text);
 
+const MOVES_MONEY = /^(charge|refund|credit|waive|approve|reverse)\b|\b(process|issue|give|return|apply|make|post)\b.{0,40}\b(refund|charge|credit|fee)\b/i;
+
 const isOpenStatus = (s: Source) => s.status !== null && s.status.toLowerCase() !== "resolved";
 
 const TOMORROW = /\btomorrow\b|\btmrw?\b|明天|明早|明日|\b(?:esok|besok)\b/i;
@@ -104,7 +106,8 @@ export function reconcile(
         continue;
       }
       let effect = ref.effect;
-      if (isOpenStatus(source) && effect === "resolved") {
+      // The logged status wins: an unresolved entry is an open step, whatever the model calls it.
+      if (isOpenStatus(source) && effect !== "open") {
         effect = "open";
         log("warn", "effect_overridden", { sourceId: source.id, reason: "status_is_open" });
       }
@@ -140,8 +143,10 @@ export function reconcile(
     const own = entries.map((e) => e.source);
     const evidence = own.map((s) => `${s.text} ${s.room ?? ""} ${s.guest ?? ""}`).join(" ");
     const allowed = new Set(numbers(evidence));
-    const unsupported = (text: string): string | null => {
-      const n = numbers(text).find((x) => !allowed.has(x));
+    const unsupported = (text: string, cited?: Source): string | null => {
+      // An entry's own log time is evidence too, except where a relative date makes the day ambiguous.
+      const logged = cited?.timestamp && !TOMORROW.test(cited.text) ? numbers(localTime(cited.timestamp, timezone)) : [];
+      const n = numbers(text).find((x) => !allowed.has(x) && !logged.includes(x));
       if (n) return `number_not_in_evidence:${n}`;
       const lower = text.toLowerCase();
       if (guests.some((g) => lower.includes(g.toLowerCase()) && !evidence.toLowerCase().includes(g.toLowerCase()))) return "guest_not_in_evidence";
@@ -150,7 +155,7 @@ export function reconcile(
     let rejected = 0;
     const accepted = thread.claims.filter((c) => {
       const source = own.find((s) => s.id === c.sourceId);
-      const reason = !source ? "source_not_in_thread" : !contains(source, c.quote) ? "quote_not_in_source" : unsupported(c.text);
+      const reason = !source ? "source_not_in_thread" : !contains(source, c.quote) ? "quote_not_in_source" : unsupported(c.text, source);
       if (reason) {
         rejected++;
         log("warn", "claim_rejected", { sourceId: c.sourceId, reason });
@@ -192,18 +197,21 @@ export function reconcile(
       action = null;
     }
     // Moving money is always the manager's decision.
-    if (action && /^(charge|refund|credit|waive|approve|reverse)\b/i.test(action)) {
+    if (action && MOVES_MONEY.test(action) && !/^(verify|confirm|check|decide|review|investigate|ask|find out)\b/i.test(action)) {
       action = "Review the evidence and decide before any money is moved.";
     }
     if (open && !action) action = "Read the original entries and decide the next step.";
 
     const latest = own.at(-1)!;
-    const priority: Priority = !open ? "fyi" : thread.urgency.length ? "act" : "pending";
+    const reasons = new Set(thread.urgency);
+    // The log's own category is firmer than the model's reading of it.
+    if (entries.some((e) => e.effect === "open" && e.source.type === "compliance")) reasons.add("legal_deadline");
+    const priority: Priority = !open ? "fyi" : reasons.size ? "act" : "pending";
     items.push({
       title: thread.title && !unsupported(thread.title) ? thread.title : latest.room ? `Room ${latest.room}` : "Log entry",
       text: facts.length ? facts.join(" ") : latest.text,
       priority, state, refs: own.map((s) => s.id), action, flags,
-      priorityReasons: open ? [...new Set(thread.urgency)] : [],
+      priorityReasons: open ? [...reasons] : [],
     });
   };
 
