@@ -1,0 +1,59 @@
+# Decisions
+
+Started 2026-12-31 13:36 (UTC+7). Stopped: _to fill in_.
+
+## Built
+
+- `POST /handover` and a browser view on the same backend.
+- Ingestion of both formats, tracking across nights, evidence checks, structured logs, tests.
+
+## Skipped
+
+- **Storage.** The caller sends the full history each time, so there is no database. Repeated requests use an in-memory cache that is lost on a cold start.
+- **Authentication and rate limiting.** The URL is public and can use up the model quota.
+- **A second model pass** that checks whether each sentence follows from its quote. It would double quota use.
+- **React.** One form and one list did not need it.
+
+## Reconciliation across nights
+
+The model groups entries into issues and says whether each entry opens, resolves or only informs the issue. Code derives the state from those effects and the shift dates:
+
+- Open, first seen this shift: `new_tonight`. Open, seen before: `still_open`.
+- Closed this shift after being open earlier: `newly_resolved`. Closed before: `resolved_earlier`.
+- A dispute after a settlement reopens the issue.
+
+The model cannot close an entry whose own status is open. An entry naming only different rooms or guests cannot close an issue. Entries at or after 07:00 go to the next morning, so daytime entries are kept.
+
+## Grounding
+
+1. The prose log is split by code, so excerpts are verbatim.
+2. Each generated sentence must cite an entry in its issue and quote it exactly. Numbers and known guest names must appear in that issue's evidence. Failures are removed and flagged.
+3. Entries the model skips are shown as written.
+4. "Tomorrow" written during a night shift is flagged with both possible dates.
+5. Text aimed at the tool is withheld from the model and listed for review.
+6. A next step that would move money is replaced with a request to decide.
+
+**What this does not catch:** a sentence with a real quote and correct numbers can still misstate what the quote means. The source is one click away, but the check is not automatic.
+
+## Limits on unseen input
+
+- Shift headings are read in English month names, ISO dates and Chinese dates. Other headings leave excerpts undated, with a warning.
+- The instruction filter is a set of English patterns. For other languages it relies on the model noticing.
+- "Tomorrow" is recognised in English, Chinese and Malay/Indonesian.
+- Timezones must be offsets, not names such as Asia/Singapore.
+- The Gemini free tier may use inputs to improve Google's products. That is acceptable for this public sample and not for real guest data, which needs a paid tier.
+
+## AI use
+
+- **Where it helped most:** _to fill in by the author._
+- **A change that was checked:** the AI-written extraction cache was shared by all model clients. `npx vitest run` failed 2 of 33 tests because one test received another's answer. The cache is now kept per client, and all 33 pass (fixed before commit 43a6e54).
+
+## Hours 3 to 6
+
+1. The second verification pass, with a labelled set of messy logs in several languages.
+2. Shared cache and stored handovers, so a morning can be audited later.
+3. Authentication, per-hotel limits and an alert when a hotel's feed is empty.
+
+## What surprised me
+
+_To fill in by the author._
