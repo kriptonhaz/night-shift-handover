@@ -1,6 +1,6 @@
 # Decisions
 
-Started 2026-12-31 13:36 (UTC+7). Stopped: 2026-12-31 14:41 for the service and this document. Browser view improvements were still in progress then.
+Started 2026-12-31 13:36 (UTC+7). Stopped: 2026-12-31 14:41.
 
 ## Built
 
