@@ -116,6 +116,11 @@ export function reconcile(
         // Without evidence an entry cannot close anything.
         if (effect === "resolved" && source.status?.toLowerCase() !== "resolved") effect = "open";
       }
+      // "I assume it sorted itself out" is not a resolution. Prose has no status to settle it, so doubt wins.
+      if (effect === "resolved" && source.kind === "prose" && thread.claims.some((c) => c.kind === "uncertainty" && c.sourceId === source.id)) {
+        effect = "open";
+        log("warn", "effect_overridden", { sourceId: source.id, reason: "resolution_is_uncertain" });
+      }
       if (effect === "open" && source.status?.toLowerCase() === "resolved") {
         flags.push(`Entry ${source.id} is marked resolved, but its text describes something outstanding.`);
       }

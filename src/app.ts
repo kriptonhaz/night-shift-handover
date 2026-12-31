@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { GenerationError } from "./errors.js";
+import { cachedExtract, memoryStore, type Store } from "./extract.js";
 import { generateHandover } from "./handover.js";
 import { makeLog } from "./log.js";
 import type { ModelClient } from "./model.js";
@@ -8,7 +9,8 @@ import { requestSchema } from "./schema.js";
 
 const MAX_BYTES = 1_000_000;
 
-export function createApp(client: ModelClient) {
+export function createApp(client: ModelClient, store: Store = memoryStore()) {
+  const extract = cachedExtract(client, store);
   const app = new Hono();
 
   app.get("/health", (c) => c.json({ ok: true }));
@@ -38,7 +40,7 @@ export function createApp(client: ModelClient) {
 
     const log = makeLog({ requestId, hotelId: parsed.data.hotel.id, morningDate: parsed.data.morningDate });
     try {
-      const handover = await generateHandover(parsed.data, client, requestId, log);
+      const handover = await generateHandover(parsed.data, extract, requestId, log);
       log("info", "request_done", { ms: Date.now() - started });
       return c.json(handover);
     } catch (err) {

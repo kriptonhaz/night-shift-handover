@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
+import { memoryStore, type Store } from "../src/extract.js";
 import { headingMorning, morningFor } from "../src/dates.js";
 import { GenerationError } from "../src/errors.js";
 import { ingest } from "../src/ingest.js";
@@ -56,6 +57,13 @@ describe("dates and ingestion", () => {
       expect(prose).toContain(s.text);
       expect(s.morning).toBe("2026-05-28");
     }
+  });
+
+  it("keeps a line that introduces a list with its first bullet", () => {
+    const split = (proseText: string) => ingest({ ...base, proseText }).sources.map((s) => s.text);
+    expect(split("## Night of 29 May\n\nAll quiet.\n\nTo pass on:\n\n- Lift stuck.\n- Tap drips."))
+      .toEqual(["All quiet.", "To pass on:\n\n- Lift stuck.", "- Tap drips."]);
+    expect(split("## Night of 29 May\n\nTo pass on:")).toEqual(["To pass on:"]);
   });
 
   it("never shows the model a later entry, whatever the array order", async () => {
@@ -115,6 +123,32 @@ describe("reconciliation", () => {
       event("a", "2026-05-30T01:00:00+08:00", "Passport not scanned", { type: "compliance" }),
     ] });
     expect(out.items[0]).toMatchObject({ priority: "act", priorityReasons: ["legal_deadline"] });
+  });
+
+  it("keeps an issue open when its resolution is only assumed", async () => {
+    const proseText = "## Night of 28 May\n\n- Wifi dropped, I assume it is fine now.";
+    const out = await run(fake([thread([["log_L3", "resolved", "I assume it is fine now"]], {
+      claims: [{ kind: "uncertainty", text: "Staff assumed the wifi recovered.", sourceId: "log_L3", quote: "I assume it is fine now" }],
+    })]), { ...base, proseText });
+    expect(out.items[0]).toMatchObject({ state: "still_open", priority: "pending" });
+  });
+
+  it("recognises small talk given as text, and still lists it", async () => {
+    const client: ModelClient = { async extract() { return { output: { threads: [], smallTalk: ["Hi all!"] }, model: "fake" }; } };
+    const out = await run(client, { ...base, proseText: "## Night of 29 May\n\nHi all!" });
+    expect(out.items).toEqual([]);
+    expect(out.omittedRoutine).toEqual(["log_L3"]);
+  });
+
+  it("does not accept a fault as small talk without a second look", async () => {
+    const proseText = "## Night of 29 May\n\n- Safe jammed.\n- Bye! Coffee machine is broken.";
+    const client: ModelClient = { async extract(_s, _l, followUp) {
+      return { model: "fake", output: followUp
+        ? { threads: [thread([["log_L4", "open", "Coffee machine is broken"]])], smallTalk: [] }
+        : { threads: [thread([["log_L3", "open", "Safe jammed"]])], smallTalk: ["log_L4"] } };
+    } };
+    const out = await run(client, { ...base, proseText });
+    expect(out.items.flatMap((i) => i.refs).sort()).toEqual(["log_L3", "log_L4"]);
   });
 
   it("asks once more about entries the model skipped", async () => {
@@ -189,6 +223,39 @@ describe("grounding", () => {
   it("gives every ref a source", async () => {
     const out = await run(fake([]), { ...base, events: sample.events, proseText: prose });
     for (const ref of out.items.flatMap((i) => i.refs)) expect(out.sources[ref]?.text).toBeTruthy();
+  });
+});
+
+describe("repeated requests", () => {
+  const body = { ...base, events: [event("a", "2026-05-30T01:00:00+08:00", "Safe jammed")] };
+  const counting = () => {
+    const client = { calls: 0, async extract() { client.calls++; return { output: { threads: [thread([["a", "open", "Safe"]])], smallTalk: [] }, model: "fake" }; } };
+    return client;
+  };
+  const send = async (client: ModelClient, store?: Store) =>
+    (await (await createApp(client, store).request("/handover", { method: "POST", body: JSON.stringify(body) })).json()) as Handover;
+
+  it("reuses an answer made by another instance", async () => {
+    const client = counting();
+    const store = memoryStore();
+    const first = await send(client, store);
+    const second = await send(client, store);
+    expect(client.calls).toBe(1);
+    expect(second.meta.cached).toBe(true);
+    expect(second.items).toEqual(first.items);
+  });
+
+  it("asks the model once for simultaneous requests", async () => {
+    const client = counting();
+    const app = createApp(client);
+    await Promise.all([1, 2, 3].map(() => app.request("/handover", { method: "POST", body: JSON.stringify(body) })));
+    expect(client.calls).toBe(1);
+  });
+
+  it("still works when the store fails or holds something unusable", async () => {
+    const broken: Store = { get: async () => { throw new Error("x"); }, set: async () => { throw new Error("x"); } };
+    const corrupt: Store = { get: async () => ({ output: 1 }), set: async () => {} };
+    for (const store of [broken, corrupt]) expect((await send(counting(), store)).items).toHaveLength(1);
   });
 });
 

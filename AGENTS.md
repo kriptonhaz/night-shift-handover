@@ -20,6 +20,7 @@ The service runs unattended and a manager acts on its output at 7am. A missing o
 | `src/schema.ts` | Request, response and model-output shapes |
 | `src/ingest.ts`, `src/dates.ts` | Split the prose log, assign entries to shifts, apply the cutoff |
 | `src/model.ts` | Prompt and Gemini call |
+| `src/extract.ts` | Shared cache, second look at entries left out |
 | `src/reconcile.ts` | Evidence checks, state, priority, flags |
 | `src/app.ts` | HTTP, validation, errors |
 | `public/` | Browser view and sample data |
@@ -30,4 +31,4 @@ Run `npm test` and `npm run typecheck` before a commit. After changing the promp
 
 ## Debugging a bad handover
 
-Take `meta.requestId` from the response and filter the JSON logs by `requestId`. Look for `claim_rejected`, `closure_rejected`, `effect_overridden` and `entry_not_threaded`; each names the source and the reason.
+Take `meta.requestId` from the response and filter the JSON logs by `requestId`. Look for `claim_rejected`, `closure_rejected`, `effect_overridden` `second_look` and `entry_not_threaded`; each names the source and the reason.

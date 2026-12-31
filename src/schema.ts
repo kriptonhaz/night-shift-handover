@@ -102,6 +102,6 @@ export const modelOutputSchema = z.object({
       containsInstructions: z.boolean(),
     }),
   ),
-  smallTalk: z.array(z.string()),
+  smallTalk: z.array(z.string()).describe("Entry ids only, such as log_L4. Never the text."),
 });
 export type ModelOutput = z.infer<typeof modelOutputSchema>;

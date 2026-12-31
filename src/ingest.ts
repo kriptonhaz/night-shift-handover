@@ -11,6 +11,9 @@ export function splitProse(prose: string, near: string): Source[] {
   let buffer: string[] = [];
   let start = 0;
 
+  // A line such as "To pass on:" introduces the list below it, so it stays with the first bullet.
+  const isLeadIn = () => /^[^\n]{1,80}[:：]$/.test(buffer.join("\n").trim()) && !BULLET.test(buffer[0]!);
+
   const flush = () => {
     const text = buffer.join("\n").trim();
     buffer = [];
@@ -34,8 +37,12 @@ export function splitProse(prose: string, near: string): Source[] {
       else if (/\b(night|morning|shift)\b/i.test(line) && !/^\s*#\s/.test(line)) morning = null;
       return;
     }
-    if (!line.trim()) return flush();
-    if (BULLET.test(line)) flush();
+    if (!line.trim()) {
+      if (isLeadIn()) buffer.push(line);
+      else flush();
+      return;
+    }
+    if (BULLET.test(line) && !isLeadIn()) flush();
     if (buffer.length === 0) start = i + 1;
     buffer.push(line);
   });

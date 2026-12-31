@@ -9,7 +9,7 @@ Started 2026-12-31 13:36 (UTC+7). Stopped: _to fill in_.
 
 ## Skipped
 
-- **Storage.** The caller sends the full history each time, so there is no database. Repeated requests use an in-memory cache that is lost on a cold start.
+- **Storage.** The caller sends the full history each time, so there is no database. Repeated requests reuse the model's answer from Vercel's Runtime Cache.
 - **Authentication and rate limiting.** The URL is public and can use up the model quota.
 - **A second model pass** that checks whether each sentence follows from its quote. It would double quota use.
 - **React.** One form and one list did not need it.
@@ -28,7 +28,7 @@ An entry whose own status is open always counts as open, whatever the model says
 
 1. The prose log is split by code, so excerpts are verbatim.
 2. Each generated sentence must cite an entry in its issue and quote it exactly. Numbers and known guest names must appear in that issue's evidence. Failures are removed and flagged.
-3. Entries the model skips are sent to it once more. If they are skipped again, they are shown as written.
+3. Entries the model skips or calls small talk get a second look from the fastest model. If they are skipped again, they are shown as written. Accepted small talk is still listed under closed or routine entries.
 4. "Tomorrow" written during a night shift is flagged with both possible dates.
 5. Text aimed at the tool is withheld from the model and listed for review.
 6. A next step that would move money is replaced with a request to decide.
@@ -41,7 +41,8 @@ The free Gemini tier was overloaded or out of quota during most of the build, so
 
 - `gemini-helium` and `gemini-4-hydrogen` passed every check in `npm run eval` for a morning when they answered with the default settings, usually in 35 to 60 s.
 - `gemini-3.5-flash-lite` answers in about 10 s but groups less carefully. In some runs it listed the parcel held for room 117 as FYI instead of pending.
-- Because different models may answer, wording and grouping can differ between requests that are not cached.
+- Identical requests reuse the first answer, so they stay consistent. Answers are kept for a week, or for an hour if they came from the backup model, so that a better one can replace them. The cache is regional and may drop entries early. An answer that is not cached may differ in wording and grouping.
+- Cached answers contain guest details. Real use needs an agreed retention period.
 - If all of them fail, the response is a 503.
 
 ## Limits on unseen input
