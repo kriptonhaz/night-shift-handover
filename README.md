@@ -2,8 +2,8 @@
 
 Turns a hotel's structured events and free-text night logs into an action-first handover for the morning manager. Every item links to the original entry behind it.
 
-- Browser view: _not deployed yet_
-- API: `POST /handover`
+- Browser view: https://night-shift-handover-kappa.vercel.app
+- API: `POST https://night-shift-handover-kappa.vercel.app/handover`
 
 ## Run it
 
@@ -23,8 +23,10 @@ npm run eval           # runs 29 and 30 May through the real model; uses quota. 
 
 ## Call it
 
+Run this from the repo root. It needs `jq`. A first answer can take up to a minute.
+
 ```sh
-BASE=http://localhost:3000
+BASE=https://night-shift-handover-kappa.vercel.app   # or http://localhost:3000
 jq -n --slurpfile d public/data/events.json --rawfile p public/data/night-logs.md \
   '{hotel: $d[0].hotel, events: $d[0].events, proseText: $p, morningDate: "2026-05-30"}' |
 curl -sS "$BASE/handover" -H 'content-type: application/json' -d @-
