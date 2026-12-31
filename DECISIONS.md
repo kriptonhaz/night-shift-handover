@@ -1,6 +1,6 @@
 # Decisions
 
-Started 2026-12-31 13:36 (UTC+7). Stopped: _to fill in_.
+Started 2026-12-31 13:36 (UTC+7). Stopped: 2026-12-31 14:41 for the service and this document. Browser view improvements were still in progress then.
 
 ## Built
 
@@ -11,7 +11,7 @@ Started 2026-12-31 13:36 (UTC+7). Stopped: _to fill in_.
 
 - **Storage.** The caller sends the full history each time, so there is no database. Repeated requests reuse the model's answer from Vercel's Runtime Cache.
 - **Authentication and rate limiting.** The URL is public and can use up the model quota.
-- **A second model pass** that checks whether each sentence follows from its quote. It would double quota use.
+- **A second model pass** that checks whether each sentence follows from its quote. It would double quota use. The second look described below only covers entries that were left out.
 - **React.** One form and one list did not need it.
 
 ## Reconciliation across nights
@@ -39,14 +39,16 @@ An entry whose own status is open always counts as open, whatever the model says
 
 The free Gemini tier was overloaded or out of quota during most of the build, so three models are tried. The next one starts when the previous one fails or takes over 25 s, and the first valid answer is used.
 
-- `gemini-helium` and `gemini-4-hydrogen` passed every check in `npm run eval` for a morning when they answered with the default settings, usually in 35 to 60 s.
-- `gemini-3.5-flash-lite` answers in about 10 s but groups less carefully. In some runs it listed the parcel held for room 117 as FYI instead of pending.
+- `gemini-helium` and `gemini-4-hydrogen` passed every check `npm run eval` had at the time when they answered with the default settings, usually in 35 to 60 s. They were overloaded or out of quota later, so the final prompt has only been evaluated on the backup model.
+- `gemini-3.5-flash-lite` takes 13 to 20 s including the second look, but judges less carefully. In its last two runs it passed 31 of 32 checks. The failure both times was the parcel held for room 117, listed as FYI instead of pending.
+- On the deployed site a first request took about 50 s, because the two better models are tried first. A repeat took under 1 s.
 - Identical requests reuse the first answer, so they stay consistent. Answers are kept for a week, or for an hour if they came from the backup model, so that a better one can replace them. The cache is regional and may drop entries early. An answer that is not cached may differ in wording and grouping.
 - Cached answers contain guest details. Real use needs an agreed retention period.
 - If all of them fail, the response is a 503.
 
 ## Limits on unseen input
 
+- Only the supplied sample has been run through the real model. Other formats and languages are covered by unit tests of the parsing, not end to end.
 - Shift headings are read in English month names, ISO dates and Chinese dates. Other headings leave excerpts undated, with a warning.
 - The instruction filter is a set of English patterns. For other languages it relies on the model noticing.
 - "Tomorrow" is recognised in English, Chinese and Malay/Indonesian.
@@ -55,15 +57,21 @@ The free Gemini tier was overloaded or out of quota during most of the build, so
 
 ## AI use
 
-- **Where it helped most:** _to fill in by the author._
-- **A claim that was checked:** the AI-written Gemini call relied on an abort signal to stop slow attempts, and the AI said this worked after a local test. The `npm run eval` log disproved it: with a 90 s limit, one attempt ended after 190 s. The time limit is now enforced in our own code. In the next run every slow attempt stopped at 90 s. Fixed in "Handle overloaded models and tighten state rules".
+- **Where it helped most:** writing and testing the whole slice quickly. Claude Code wrote the code, the tests and the first draft of this document. I chose Gemini and Vercel, asked for the public repo at the start, and set the priorities after the first deployment: a shared cache, removing filler items, then the browser view. AI also helped by reading the raw model answers when a check failed, which showed causes that the final handover hid.
+- **A claim that was checked:** that an abort signal stops slow Gemini calls.
+  - *Checked against:* a local server that never answers, then the real API.
+  - *Command:* `npm run eval`, reading `ms` in the `model_attempt_failed` log lines.
+  - *Result:* the local test passed, but with the real API one attempt ran for 190 s against a 90 s limit. The claim was wrong.
+  - *Correction:* the limit is now enforced in our own code (commit `225b5a1`). In the next run slow attempts stopped at 90 s.
 
 ## Hours 3 to 6
 
 1. The second verification pass, with a labelled set of messy logs in several languages.
-2. Shared cache and stored handovers, so a morning can be audited later.
+2. Stored handovers, so a morning can be audited later.
 3. Authentication, per-hotel limits and an alert when a hotel's feed is empty.
 
 ## What surprised me
 
-_To fill in by the author._
+How easily a real problem disappears without anything being invented. I expected made-up facts to be the main risk. Instead, the backup model marked the wifi complaint as resolved because the night staff wrote "I assume it sorted itself out", and filed the broken coffee machine under small talk because it was mentioned in a goodbye. Every quote was genuine, so the evidence checks passed.
+
+That is why left-out entries now get a second look, and why an assumed resolution stays open.
