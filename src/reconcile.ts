@@ -4,8 +4,7 @@ import type { Log } from "./log.js";
 import type { Item, ModelOutput, Priority, Source, State } from "./schema.js";
 
 type Thread = ModelOutput["threads"][number];
-type Ref = Thread["refs"][number];
-type Effect = Ref["effect"];
+type Effect = "open" | "resolved" | "info";
 
 const squash = (s: string) => s.replace(/\s+/g, " ").trim();
 const contains = (s: Source, quote: string) => squash(quote).length > 0 && squash(s.text).includes(squash(quote));
@@ -110,7 +109,8 @@ export function reconcile(
         if (!source) log("warn", "ref_rejected", { sourceId: ref.sourceId, reason: "unknown_source" });
         continue;
       }
-      let effect = ref.effect;
+      // "I assume it sorted itself out" is not a resolution.
+      let effect: Effect = ref.effect === "assumed_resolved" ? "open" : ref.effect;
       // The logged status wins: an unresolved entry is an open step, whatever the model calls it.
       if (isOpenStatus(source) && effect !== "open") {
         effect = "open";
@@ -120,11 +120,6 @@ export function reconcile(
         log("warn", "quote_rejected", { sourceId: source.id, where: "ref" });
         // Without evidence an entry cannot close anything.
         if (effect === "resolved" && source.status?.toLowerCase() !== "resolved") effect = "open";
-      }
-      // "I assume it sorted itself out" is not a resolution. Prose has no status to settle it, so doubt wins.
-      if (effect === "resolved" && source.kind === "prose" && thread.claims.some((c) => c.kind === "uncertainty" && c.sourceId === source.id)) {
-        effect = "open";
-        log("warn", "effect_overridden", { sourceId: source.id, reason: "resolution_is_uncertain" });
       }
       if (effect === "open" && source.status?.toLowerCase() === "resolved") {
         flags.push(`Entry ${source.id} is marked resolved, but its text describes something outstanding.`);

@@ -36,6 +36,7 @@ await Promise.all(mornings.map(async (morningDate) => {
   check("309 name check is still open", has("evt_0006")?.state === "still_open");
   check("passports are open and urgent", has("evt_0009")?.priority === "act" && has("evt_0003")?.state === "still_open");
   check("wifi complaint is not treated as fixed", withText(/wifi/i).some(isOpen));
+  check("210 late check-in is not an open issue", !out.items.some((i) => isOpen(i) && i.refs.length === 1 && /gentleman in 210/.test(out.sources[i.refs[0]!]!.text)));
   check("coffee machine fault is listed", withText(/coffee machine/i).some(isOpen));
   check("every entry was sorted by the model", !out.items.some((i) => i.flags.some((f) => f.includes("could not be linked"))));
   const refund = has("evt_0017");

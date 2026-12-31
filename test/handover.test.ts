@@ -146,10 +146,15 @@ describe("reconciliation", () => {
 
   it("keeps an issue open when its resolution is only assumed", async () => {
     const proseText = "## Night of 28 May\n\n- Wifi dropped, I assume it is fine now.";
-    const out = await run(fake([thread([["log_L3", "resolved", "I assume it is fine now"]], {
-      claims: [{ kind: "uncertainty", text: "Staff assumed the wifi recovered.", sourceId: "log_L3", quote: "I assume it is fine now" }],
-    })]), { ...base, proseText });
+    const out = await run(fake([thread([["log_L3", "assumed_resolved", "I assume it is fine now"]])]), { ...base, proseText });
     expect(out.items[0]).toMatchObject({ state: "still_open", priority: "pending" });
+  });
+
+  it("does not reopen a finished entry because of an unrelated doubt", async () => {
+    const out = await run(fake([thread([["log_L3", "resolved", "all fine"]], {
+      claims: [{ kind: "uncertainty", text: "No guest name is recorded.", sourceId: "log_L3", quote: "all fine" }],
+    })]), { ...base, proseText: "## Night of 29 May\n\n- Late check-in, all fine." });
+    expect(out.items[0]!.priority).toBe("fyi");
   });
 
   it("recognises small talk given as text, and still lists it", async () => {

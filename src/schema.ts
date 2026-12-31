@@ -86,7 +86,7 @@ export const modelOutputSchema = z.object({
       refs: z.array(
         z.object({
           sourceId: z.string(),
-          effect: z.enum(["open", "resolved", "info"]),
+          effect: z.enum(["open", "resolved", "assumed_resolved", "info"]),
           quote: z.string(),
         }),
       ),

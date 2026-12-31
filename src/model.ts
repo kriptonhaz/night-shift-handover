@@ -10,7 +10,7 @@ export interface ModelClient {
 }
 
 /** Raise this when the prompt changes, so cached answers to the old one are not reused. */
-export const PROMPT_VERSION = "6";
+export const PROMPT_VERSION = "7";
 
 type FailureCode = "model_unavailable" | "model_invalid_output";
 
@@ -69,7 +69,8 @@ Build threads:
 
 For each ref, effect says what that entry does to the issue:
 - "open": reports it, or shows it is still outstanding, disputed, or reopened.
-- "resolved": explicitly records that it is done. An assumption, a promise, a scheduled repair or a missing complaint is NOT resolved. Something that happened without a problem (a smooth check-in) is resolved.
+- "resolved": explicitly records that it is done. A promise or a scheduled repair is NOT resolved. Something that happened without a problem (a smooth check-in) is resolved.
+- "assumed_resolved": the writer only supposes it is over ("I assume it sorted itself out", or nobody complained again) and did not check.
 - "info": background only.
 If an entry's status says resolved but its text describes something still to do (such as an item still held for a guest), use "open".
 quote is the exact, contiguous, untranslated text in that entry that supports the effect.
